@@ -141,8 +141,24 @@ Both architectures use 4-level page tables:
 ### 4.1 Process Model
 
 - Each process has its own address space (x86_64 CR3 / arm64 TTBR0_EL1)
-- Max processes: 256 (`OS_CONFIG_PROCESS_MAX_COUNT`, range 1–256)
-- Scheduling: Round-robin with timer-driven preemption
+- Max tasks: 1024 (`OS_CONFIG_PROCESS_MAX_COUNT`, range 1–1024; every
+  thread takes a slot)
+- Scheduling: round-robin with timer-driven preemption. Real-time tasks go
+  first, then tasks just woken from a block, then the rest.
+  `process_scheduler_pick_next()` finds all three classes in one pass, and
+  only below `g_process_slot_limit`: one past the highest slot in use,
+  which `find_free_slot()` keeps under the process table lock. Slots are
+  handed out lowest first, so that limit stays near the number of live
+  tasks. A `process_t` is ~3.7 KB, so each slot looked at costs a cache
+  miss and nearly always a TLB miss. Three passes over all 1024 slots took
+  60-90 us a pick, under the table lock, on every context switch, and that
+  capped Wine's client/server round trips (Compat_Layers.md §7.4). It is
+  ~0.3 us now.
+- `execve()` ends every other thread of the process before the old address
+  space goes, as on Linux. They are stopped the way `exit_group()` stops
+  them: marked dead, then a bounded wait for any still on a CPU, whose
+  tables are then destroyed later instead. Before, they kept running on the
+  new image with the old one's registers.
 - Process creation: `process_create_user()`,
   `process_spawn_user_elf()` / `_with_arg()` / `_with_env()`
   (the last one takes a caller-supplied, NULL-terminated `envp` copied out of

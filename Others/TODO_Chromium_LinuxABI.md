@@ -286,9 +286,9 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 - **getrusage**（98）— ゼロ埋め。
 - **umask**（95）— 022 を返し新値は無視。
 - **sched_getscheduler/setscheduler/getparam/setparam/get_priority_max/min、getpriority/setpriority**（140-147）— SCHED_OTHER・nice 0 相当の固定値。
-- **setuid/setgid/setre*/setres*、getresuid/getresgid、getgroups/setgroups、capget/capset、syslog**（103/105/106/113-120/125/126 …）— 単一ユーザ(uid0)・sandbox 無し前提の no-op / 固定値。
+- **setuid/setgid/setre*/setres*、getresuid/getresgid、getgroups/setgroups、capget/capset、syslog**（103/105/106/113-120/125/126 …）— 当初は単一ユーザ(uid0)・sandbox 無し前提の no-op / 固定値。現在の資格情報（保存 id を含む）は §12.5。
 - **rt_sigpending**（127）— 空シグナルセットを返す。
-- **fchmod/fchmodat/chmod/fchown/chown/lchown/fchownat/utimensat**（90-94/260/268/280）— 0（パーミッション/所有者/時刻は保持しない）。
+- **fchmod/fchown/chown/lchown/fchownat**（91-94/260）— 0（所有者は保持しない）。chmod/fchmodat（90/268）は tmpfs ではパーミッションを保存する。utimensat（280）は実装済み（時刻を保存する tmpfs/FAT32 では保存、読み取り専用メディアでは EROFS。`Docs/Architecture/VFS_and_FileSystems.md` §8）。
 
 ---
 
@@ -612,6 +612,21 @@ Syscall_Epoll）は大域番号のまま無変更。
   `SYSCALL_SET_CREDENTIALS`(276) でランチャが X サーバ起動後に uid/gid 1000
   （`/etc/passwd` の `implus`）へ切り替えてから Chromium を起動する。
   ファイル権限の強制は無い（stat は常に問い合わせた本人の所有として報告）。
+  2026-11-28: 実 uid と実効 uid は 1 つの値のまま、保存 uid/gid
+  （`process_t.suid/sgid`）を追加し、`set*id` を POSIX の規則にした
+  （`process_linux_set_ids()`）。root（実効 uid 0）以外は自分が持つ id
+  にしか変えられず、それ以外は EPERM。`CLONE_NEWUSER` の clone/unshare
+  を経たプロセス（`process_t.userns`）は自分の名前空間の root として何に
+  でも変えられる（Chromium の名前空間サンドボックス用）。`getresuid` は
+  {uid, uid, suid} を返す。以前は「すべての遷移が成功」で、uid 1000 の
+  プロセスが `seteuid(0)` できた。Xorg は非 root で起動されると
+  `seteuid(0)` を試して setuid 実行かを判定する（`PrivsElevated()`、Debian
+  の Xorg は getresuid/issetugid を使わない）ため、Chromium の
+  「フォルダを開く」→ xdg-open → ファイルマネージャー → Wine と uid 1000
+  を引き継いだ Xorg が "With elevated privileges -config must specify a
+  relative path" で終了していた。ネイティブの `SYSCALL_SET_CREDENTIALS`
+  も root 以外は保持している id にしか切り替えられない（切り替えると保存
+  id も同じ値になる）。
 - **PID 名前空間**: `CLONE_NEWPID` で作られたプロセスは自分を pid 1 と見る
   （`getpid/gettid/getppid`、kill/tgkill/wait4 の引数と戻り値、
   /proc の stat/status、SCM_CREDENTIALS/SO_PEERCRED を名前空間越しに変換）。
@@ -1791,6 +1806,205 @@ ANGLE）でも、Chromium は §23.3 と同じく `GLES3 is unsupported` でソ�
 
 メモ: この QEMU では `-display egl-headless` は起動直後に SEGV し、`-display none` は
 virgl を拒否するので、検証は `cocoa,gl=es` のウィンドウで行った。
+
+---
+
+## 26. しばらく使うとブラウザごと落ちる — AF_UNIX のエンドポイント表（256）が足りなかった (2026-11-23)
+
+**症状**（arm64、qemu-virgl で報告。表は両アーキテクチャ共通）: ウィンドウを 2 つ開いて
+1〜2 分ブラウズすると、ブラウザ・レンダラが一斉に次の CHECK で落ちる。
+
+```
+FATAL:mojo/public/cpp/platform/platform_channel.cc:154] Check failed:
+  socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0. : Too many open files in system (23)
+```
+
+### 26.1 原因
+
+ENFILE はカーネルの AF_UNIX エンドポイント表（`IPC/UnixSocket.c` の `g_usocks`）が
+満杯のときに返る。表は 256 枠しかなかった（大域番号 768..1023）。
+
+リークではなかった。満杯時の表をダンプする診断（26.3）を入れて再現すると、
+256 枠すべてが生きているプロセス同士の接続済みのペアだった（相手が消えたもの 0、
+飛行中だけで保持されているもの 0）。内訳は次のとおり。
+
+- ブラウザ: 約 60
+- ネットワーク・ストレージ・オーディオの各サービスプロセス: 13〜30 ずつ
+- レンダラ: 自分の端だけで 8〜9 ずつ
+
+Mojo（ipcz）ではレンダラがブラウザと各サービスプロセスにそれぞれ直接つながり、
+クラッシュハンドラとの通信路も持つ。相手側の端と合わせると、レンダラ 1 つで約 15 枠を使う。
+そのため、タブ（＝レンダラ）が 10 前後あれば 256 枠は埋まる。Linux にはこの規模の
+システム全体の上限は無いので、Chromium は ENFILE を想定しておらず、Mojo はそこで CHECK する。
+
+再現（ホストの HTTP サーバのページが 3 秒ごとに `window.open(..., 'noopener')` で
+タブを開き、各タブは 40 秒後に自分で閉じる。`--disable-popup-blocking`）:
+修正前は 27 秒で表が満杯になり、ブラウザが上の CHECK で終了した。
+
+### 26.2 修正（`IPC/UnixSocket.h` / `UnixSocket.c`）
+
+- **表を 1024 枠に拡大した。** ネイティブのプログラムは大域番号を直接使い、POSIX 層と
+  FD_SETSIZE が 1024 未満を前提にしている。そのため、番号帯を 2 つに分けた。
+  - 枠 0..255 は従来どおり 768..1023。ネイティブのプロセスはここしか使わない。
+  - 枠 256..1023 は `0x8000 + (枠 - 256)`。Linux ABI のプロセスはこちらから先に使う。
+    Linux のプログラムはプロセスごとの番号（`Linux_FdTable.c`）しか見ないので、
+    大域番号が大きくても問題ない。かつて 0x8000 起点が Xtrans に拒否されたのは
+    （`TODO_Doom_Xorg_MethodA.md`）、大域番号をそのまま見せていたころの話である。
+  - 番号↔枠の変換は `usock_slot_fd()` / `usock_fd_slot()` に集めた。外部からの
+    振り分けは従来どおり `unix_socket_fd_in_range()` で行う。
+  - 増えるのは .bss の約 2.3 MB（1 枠 3000 バイト）と、使用中の枠ごとの 32 KiB の受信リング（ヒープ）。
+- **相手が消えた接続を必ず切る（調査中に見つけた潜在バグ）。** 端点を破棄するとき、
+  それを `peer_fd` で指している相手（socketpair の片割れ、listen の backlog で待つクライアント）を
+  `peer_fd = -1` にしてから枠を空けるようにした。従来は相手の番号を指したまま残っていた。
+  空いた枠は次の `socket()` ですぐ再利用される（いちばん若い空き枠から使う）。そのため、
+  残った側は「相手は生きている」と判断して EOF / POLLHUP を受け取れず、自分の端を閉じない。
+  しかも書き込んだデータは無関係なソケットに入る。今回の再現の範囲では満杯の原因では
+  なかったが（交差した接続は 0 だった）、プロセスの出入りが激しいと起きうる。
+- 関連して、競合を直した。
+  - 空き枠の確保と、破棄時の「切断＋枠の返却」を表のロック（`g_usock_table_lock`、割り込み禁止）で
+    直列化した。2 つの CPU が同じ空き枠を取ることがあった。
+  - 送信側は相手をロックしたあとで「まだ自分の相手か」を確かめる。`accept()` は
+    クライアントの付け替えをリスナのロック中に行う。これで、付け替えの直前に書かれたバイトが
+    リスナのリングに残り、次に accept した接続に渡る、ということがなくなった。
+  - 破棄中の端点（`dying`）には何も積まない。
+  - 入りきらなかった SCM_RIGHTS の記述子は、相手のロックを外してから解放する。
+    解放で相手自身が破棄される場合に自己デッドロックしていた。
+- `Compat/Linux`: SCM_RIGHTS で、すでに持っている AF_UNIX 端点を受け取ると、
+  参照を 1 つ余計に持ったままになっていた。fd 表は大域番号ごとに参照を 1 つしか
+  持たない前提なので、余分な参照を返す（`lxfd_count()`）。
+
+### 26.3 診断
+
+- 表の使用数が新しい最大値になり、それが 64 の倍数のとき 1 行出す:
+  `[usock] 256/1024 endpoints in use at 28424 ms (new high)`
+- 7/8（896）に初めて達したときと、満杯のとき（10 秒に 1 回まで）は、表全体を 1 枠 1 行でダンプする:
+  `[usock] #12 .SC peer=13 own=40 infl=0 q=0/0 hold=40:chrome/live,`
+  - 3 文字の意味: L = listen 中、Q / S = SEQPACKET / STREAM、C / G / X = 接続済み / 相手が消えた / 相手が別の端点とつながっている。
+  - `hold` は保持しているプロセス（pid:名前/状態）。状態が zombie や unused なら
+    カーネル側のリーク、live ならプログラム側の保持である。
+
+### 26.4 結果（arm64 HVF、2 CPU、8 GiB、26.1 の負荷）
+
+| | 最大使用数 | 結果 |
+|---|---|---|
+| 修正前 | 256/256（27 秒） | ブラウザが ENFILE で終了 |
+| 修正後 | 256〜319/1024 | 420 秒間エラーなし。タブの開閉が続いた |
+
+タブを開いてすぐ閉じる軽い負荷では、修正前でも 135 タブ・480 秒で 192〜223 枠に留まった。
+単純なリークは無い。
+
+### 26.5 別件（未対応）
+
+`on_device_model` のユーティリティプロセスが起動直後に
+`FATAL:content/utility/services.cc:361] Check failed: on_device_model::WasPreSandboxInitCalled()`
+で落ちることがある。どちらのカーネルでも、負荷をかけなくても出る。
+ブラウザには影響しない（オンデバイスの AI モデルを動かすサービス）。
+
+---
+
+## 27. 一部の接続が弾かれ、サイト内でエラーが出る（Firefox/Chromium 共通）— TCP の接続表（128）が足りなかった (2026-11-27)
+
+**症状**: Firefox でも Chromium でも、一部の接続だけが失敗する。ページ本体は表示されても、
+中の画像・スクリプト・API 呼び出しが失敗し、サイトが自前のエラー
+（Yahoo! JAPAN の「記事を取得できませんでした。」など）を出す。
+
+### 27.1 原因
+
+TCP の接続表（`Network/tcp/TCP.c` の `g_tcp_connections`）が全システムで 128 枠しかなかった。
+計装を入れて実測した（arm64 HVF、SLIRP、8 GiB）。
+
+- Chromium は普通のサイト 7 タブで 123 枠を使う。タブを足すと 128 枠すべてが ESTABLISHED で埋まる。
+- リークではない。ブラウザは再利用できる接続（HTTP/1.1 keep-alive、HTTP/2）を
+  何分もプールに残す。Firefox も 7 タブで 60 枠を使う。2 つを同時に使えば、さらに早く埋まる。
+- 満杯の後の `connect()` は EMFILE ですぐ失敗する（186 回）。
+  Chromium はそのリクエストを `ERR_INSUFFICIENT_RESOURCES` にする。
+  どのリクエストが外れるかはそのときの空き次第なので、「一部だけ」「サイトによって」失敗するように見える。
+- inet ソケットの表（`Core/syscall/Syscall_Socket.c`、全プロセス共通で 256 枠）も、
+  接続 1 本ごとに 1 枠を使うので同じ規模で詰まる。
+
+ホストから DevTools（`--remote-debugging-port=9222` を `hostfwd` で転送）で 10 サイトを開き、
+`Network.loadingFailed` を数えた。手順は同じで、カーネルだけを替えた。
+
+| | 失敗したリクエスト | 内訳 |
+|---|---|---|
+| 修正前（2026-11-24 のビルド） | 34 | `ERR_INSUFFICIENT_RESOURCES` 25（BBC だけで 24）、`ERR_SOCKET_NOT_CONNECTED` 7、ほか |
+| 修正後 | 0 | 接続数は 128 を超えた |
+
+### 27.2 修正
+
+- `Network/tcp/TCP.h` / `TCP.c`
+  - `TCP_MAX_CONNECTIONS` を 128 から 1024 にした。
+  - 受信 32 KiB と送信 16 KiB のバッファを接続ごとにヒープから確保するようにした。
+    枠を空けるときに解放する（`tcp_slot_free_locked()`）。静的な表は 1 枠 48 KiB から約 120 バイトに減り、
+    .bss は約 6 MB 小さくなった。`malloc()` / `free()` が取るのはヒープ自身の（最も内側の）ロックだけなので、
+    `g_tcp_lock` を持ったままでも呼べる。`connect()` ではロックを取る前に確保する。
+- `Core/syscall/Syscall_Socket.h` / `.c`: inet ソケット表を 256 から 1024 にした。
+  AF_UNIX（§26）と同じく番号帯を 2 つに分けた。
+  - 枠 0..255 は従来どおり 512..767。ネイティブのプロセスはここしか使わない。
+  - 枠 256..1023 は `0x9000 + (枠 - 256)`。Linux ABI のプロセスはこちらから先に使う。
+  - `Syscall_Epoll.c` の番号範囲の直書きは `syscall_socket_fd_in_range()` に置き換えた。
+- `Network/udp/UDP.c`: 利用者の UDP バインドを 64 から 256 に（カーネル側の表は 96 から 320 に）した。
+  DNS の問い合わせ（Chromium のリゾルバも glibc も 1 件 1 ソケット）と HTTP/3 の接続が、
+  すべてのブラウザでこの表を共有する。受信キュー（1 本 約 190 KB）は解放時に返すようにした。
+- 診断（§26 の `[usock]` と同じ形）:
+  - 使用数が 64 の倍数で最大値を更新したとき 1 行出す。
+    `[tcp] 128/1024 connections in use at 207000 ms (new high)`、`[inet] 128/1024 sockets in use ...`
+  - TCP の表が満杯のときは、状態ごとの内訳を出す（10 秒に 1 回まで）。
+    `[tcp] connection table full (1024/1024) ...: established=... time_wait=... , N without a socket`
+  - established ばかりならプログラムが保持している接続、`without a socket` が多ければスタックの解放漏れである。
+
+### 27.3 調査中に見つけて直した TCP の誤り
+
+パケットキャプチャ（QEMU の `filter-dump`）を見て分かったもの。
+どれも実ネットワーク（UTM の vmnet など）でしか効いてこないものが多い。
+
+- **RST のシーケンス番号**（RFC 793 "Reset Generation"）。どの RST も SEQ=0 と ACK ビットで送っていた。
+  ACK 付きのセグメントへの RST は SEQ=SEG.ACK でなければ相手の窓の外なので捨てられる。
+  そのため、こちらが見捨てた接続への SYN-ACK や、閉じた接続へのデータ・keep-alive に RST を返しても
+  効いていなかった。SLIRP は同じ SYN-ACK を数分間再送し続けていた（修正後は 0 件）。
+- **受け入れられないセグメントに ACK を返す**（RFC 793 3.9）。データの無いセグメントで窓の外にあるもの
+  （keep-alive / ゼロウィンドウのプローブ（期待値より 1 小さい番号）、こちらの ACK が失われて再送された
+  SYN-ACK や FIN）に、何も返していなかった。サーバはプールされたアイドル接続を死んだとみなして捨てる。
+  その接続にブラウザが次のリクエストを出すと RST で失敗する。ゼロウィンドウで止まった送信側は、
+  窓が開いたことを知る手段がなかった。
+- **SYN_SENT で自分の SYN 宛てでない ACK を受けたら RST を返す**。RST は SYN_SENT では自分の SYN を
+  ACK しているもの、それ以外の状態では受信窓の中にあるものだけを受け付ける（RFC 5961 3.2）。
+- **ISN を RFC 6528 の方式にした**（4 µs のクロック + アドレスとポートの鍵付きハッシュ、
+  鍵はカーネルの CSPRNG）。以前の ISN は上位ビットが乱数同然だった。そのため、同じアドレスとポートの組で
+  前の接続を TIME_WAIT に持つサーバが、新しい SYN を古い接続への ACK で返すことがあった。
+  ポートを保つ NAT（vmnet）の後ろでは、こちらが同じサーバに同じポートを使い回すと起きうる。
+- **再送の打ち切り**
+  - SYN は 1 秒おき 5 回（約 5 秒）で諦めていた。Linux の `tcp_syn_retries` と同じく、
+    倍々に 6 回（約 127 秒）にした。
+  - データは約 31 秒から約 191 秒（8 回、上限 64 秒）にした。
+  - 5 秒の詰まり（混んだ Wi-Fi、遅い NAT、負荷の高いサーバ）で connect が ETIMEDOUT になっていた。
+- **FIN_WAIT_1 で届いたデータを捨てていた**。FIN もその前のデータを無視して受けていた。
+  `shutdown(SHUT_WR)` で半分閉じたソケットの読み取りが途中で切れていた。ソケットが閉じた後
+  （孤児の接続）に届くデータは、保存せずに ACK だけする。
+- **CLOSE_WAIT でも POLLOUT を出す**（`tcp_send()` はこの状態でも送れる）。
+- `Compat/Linux/Syscall_LinuxCompat.c`
+  - inet ソケット表が満杯のときの `socket()` を ENOMEM から ENFILE にした（Linux と同じ）。
+  - `setsockopt(IPPROTO_UDP, UDP_SEGMENT / UDP_GRO)` は ENOPROTOOPT を返す。
+    以前はレベルが SOL_SOCKET 以外なら何でも成功を返していた。QUIC の実装（Firefox の quinn-udp など）は
+    UDP_SEGMENT が通ると GSO があるとみなし、複数のパケットを 1 回の `sendmsg()` で渡す。
+    ここの `sendmsg()` は制御メッセージを無視し、1 データグラムにしか送らないので、切り詰めた 1 個になっていた。
+
+### 27.4 確認
+
+- arm64 HVF、SLIRP、4 CPU、8 GiB。27.1 の DevTools 計測で、修正後は失敗 0 件。
+  Chromium 12 タブで TCP 128 本以上、inet ソケット 128 以上でエラーなし。
+- Firefox 7 タブ（Yahoo!、Wikipedia、GitHub、YouTube、Amazon、NHK、Google 検索）も表示できる。
+- x86_64 はビルドのみ確認した。コードはアーキテクチャに依存しない。
+- UTM（vmnet）では確認していない。この環境からは `utmctl` に自動操作の権限がなかった。
+
+### 27.5 残り（今回は直していない）
+
+- QUIC: AF_INET の `recvmmsg`/`sendmmsg` は未対応（EOPNOTSUPP）。Chromium の QUIC は失敗して TCP に戻る（§24 から変わらず）。
+- 順序外のセグメントを保持しない（再送待ち）。SACK、ウィンドウスケーリング（受信窓は 32 KiB まで）、
+  keep-alive、PMTUD、IP フラグメントの再組み立てが無い。相手の受信窓（`snd_wnd`）を送信量の上限にしていない。
+- arm64 で翻訳実行する Chromium を 8 GiB で 15 タブ開くと、ゲストのメモリが尽きる（`demand-zero: no free page`）。ネットワークとは別件。
+- arm64 で翻訳実行する Firefox で、コンテンツプロセスと親プロセスの `URL Classifier` スレッドが
+  アドレス 0 への書き込みで落ちることがある（MOZ_CRASH の形）。未調査。
 
 ---
 

@@ -147,6 +147,7 @@ Userland/Application/
 │                 Applications/*.desktop, Apps/{apps.list, desktop.icons}}
 ├── com.ImplusOS.linuxapp/        generic X11 host for a foreign Linux program
 ├── com.ImplusOS.sysnotif/        notification daemon
+├── com.ImplusOS.filemanager/     ファイル: Explorer-style file manager (Tests/: host tests)
 ├── com.ImplusOS.taskmanager/     task manager (processes, CPU/memory/disk/GPU graphs)
 └── BusyBox/                      BusyBox port (Resource/busybox binary)
 ```
@@ -279,6 +280,19 @@ which is `Userland/API/XSession.c`. It takes
 as its launch argument, which is what the Start menu passes for an entry whose
 `Exec` is not a native `.ELF`.
 
+A session ends when the program has exited, none of its X windows remains,
+and no other X client is connected. The last condition is checked with
+X-Resource's `QueryClients` (`x11_count_other_clients()` in `X11Wire.c`).
+The process tree cannot answer it for Wine: a GUI program's child
+is double-forked into a session of its own (`setsid`). SteamSetup.exe starts
+Steam.exe and exits before Steam.exe has a window, and without the check
+Xorg was stopped under it. Wine's desktop process (explorer.exe) stays
+connected while any Wine program runs. A leftover that holds a connection
+and never shows a window ends the session after 5 minutes
+(`XSESSION_WINDOWLESS_MAX_MS`). Whatever is still running in the program's
+own session is then sent SIGTERM, and SIGKILL 2 s later: Chromium's zygote and
+crash handlers, for example.
+
 The launchers that remain program-specific are the ones that do something this
 cannot: `Chromium` drops privileges to uid 1000 before spawning (its sandbox
 refuses to start as root), `Doom` and `Terminal` predate this and keep their
@@ -307,6 +321,47 @@ rather than an X server.
 - The disk list is fetched only once the Performance page is open, because
   the first listing waits for the kernel's deferred transport probe; the
   Processes page's disk total reads `SYSTEM_DISK_STATS_ALL`, which does not.
+
+### File Manager (`com.ImplusOS.filemanager`)
+
+- ファイル, a file manager in the shape of Windows 11's File Explorer, drawn
+  immediate-mode on one UI.h canvas like the task manager: navigation pane
+  (ホーム = the Linux programs' `$HOME`, i.e. `/home/implus` when the system
+  disk is writable and `/tmp` on the live media; ダウンロード; Wine (C:) =
+  `/tmp/wine/drive_c`; PC; `/Userland`; `/usr/bin`), breadcrumb address bar
+  (Ctrl+L to type a path), per-folder search filter, details view with
+  sortable columns (名前 / 更新日時 / 種類 / サイズ, folders first, natural
+  order) or a large-icon view, a preview pane (text, PNG/JPEG/BMP/GIF/TGA,
+  folder item counts, and a Windows program's CPU and installer type),
+  context menus, a properties dialog, multiple selection and Explorer's
+  shortcuts (F2, Delete, Ctrl+C/X/V/A, Ctrl+Shift+N, Alt+arrows, F5,
+  type-ahead).
+- Copy, move and delete run as a stack of small steps from `on_tick`
+  (`FM_Jobs.c`), a few milliseconds per frame, so a large tree does not
+  freeze the window. Folders are recursed in userland: the kernel has no
+  rmdir and no directory rename (tmpfs `unlink()` of a folder drops only the
+  folder's node; `vfs_rename()` renames files). A folder rename is a move.
+  The clipboard is `/run/com.ImplusOS.filemanager.clipboard` ("copy"/"cut"
+  then one path per line), so every window shares it.
+- Opening: a folder opens in place; `.exe`/`.com` run through
+  `/Userland/Wine/Wine.ELF`, `.msi` as `msiexec.exe /i`, `.bat`/`.cmd` as
+  `cmd.exe /c` (a path with a space is passed quoted -- the kernel keeps a
+  `"quoted word"` together when it builds a Linux argv); a 32-bit PE asks
+  first, since the shipped Wine has no 32-bit half (Compat_Layers.md §7.4);
+  `*.ELF` is spawned; any other ELF runs through `com.ImplusOS.linuxapp`;
+  text and pictures go to the preview pane (there is no editor).
+- Started with a path (that is what `/usr/bin/xdg-open` does for Chromium's
+  "Show in folder" and for a download opened that is not a Windows
+  program), it opens a folder as itself and a file's folder with the file
+  selected. A writable folder is listed again every 1.5 s, so a finishing
+  download appears on its own.
+- Listing is readdir (name, folder flag, size) plus
+  `file_get_info()` (SYSCALL_FILE_GET_INFO, see VFS_and_FileSystems.md §8)
+  per entry -- never `file_stat()`, whose lookup allocates on the boot media.
+- `make -C Userland/Application/com.ImplusOS.filemanager test ARCH=...`
+  builds `Tests/FM_Test.c` against the host libc (paths, kinds, sizes,
+  sorting, unique names, recursive copy / move / delete with the kernel's
+  "no directory rename" rule emulated) and runs it.
 
 ### BusyBox (`Userland/Application/BusyBox/`)
 

@@ -157,3 +157,49 @@ void network_stack_on_timer_tick(void) {
 DHCP is driven centrally from here rather than by any specific NIC driver,
 so it works uniformly whether the active NIC is a wired VirtIO-Net device or
 a Wi-Fi association completing.
+
+## 5. Sockets: who may use one
+
+`Kernel/Core/syscall/Syscall_Socket.c` holds the AF_INET socket table
+(1024 slots; see `Syscall_Socket.h` for the two descriptor ranges). A socket
+is not owned by one process. It records the set of processes holding a
+descriptor for it (`kernel_socket_t.holders`, one bit per pid), and any of
+them may use it:
+
+- `socket()` / `accept()`: the caller is the only holder.
+- `fork()`: the child holds everything the parent holds
+  (`syscall_socket_fork_inherit()`, called from `process_fork()` beside the
+  file and AF_UNIX tables).
+- SCM_RIGHTS over an AF_UNIX socket (`IPC/UnixSocket.c`, kind
+  `USOCK_PASS_INET`): the sender must hold the socket. While the message is
+  queued, the socket's `inflight` count keeps it alive. The receiver becomes
+  a holder when it reads the message (`syscall_socket_pass_capture()` /
+  `_adopt()` / `_release()`).
+- `close()` and process exit drop only the caller's hold. The TCP connection
+  is closed, or the UDP port unbound, when the last hold goes and nothing is
+  in flight.
+
+A Linux-ABI process holds a socket once, however many of its own descriptor
+numbers name it: `Compat/Linux/Linux_FdTable.c` calls the backend's close
+only for the last of them.
+
+Until 2026-11, each socket had a single `owner_pid` that every call had to
+match. A forked child could not use an inherited socket, and SCM_RIGHTS could
+not carry one. Wine needs both: wineserver creates every Windows socket,
+binds and connects it itself, and hands the program the descriptor for
+send/recv/setsockopt.
+
+UDP port bindings live in the UDP layer's user-binding table
+(`udp_user_bind()` and friends, whose key parameter is still named
+`owner_pid`). A socket's binding is filed under a per-socket key
+(`socket_udp_key()`, negative), not under a pid. So the binding survives the
+binding process's exit while another holder remains, and
+`udp_user_release_all(pid)` at exit only sweeps the per-pid bindings that the
+native UDP syscalls create.
+
+`bind()` to port 0 means "any free port", as on Linux:
+
+- A UDP socket gets an ephemeral port immediately.
+- A TCP socket gets one from `connect()`, which picks it under the TCP
+  table's lock, or from `listen()`.
+- `listen()` on a socket that was never bound picks a port as well.

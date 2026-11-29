@@ -62,3 +62,18 @@ https://freetype.org/
 License files:
 Docs/OSS_License/LICENSEFILE/freetype
 Docs/OSS_License/LICENSEFILE/GPL-2.0
+
+PuTTY (Windows x86_64 build, putty.exe 0.85, run through Wine)
+
+Copyright (c) 1997-2026 Simon Tatham and the PuTTY contributors.
+
+Licensed under the MIT License.
+See:
+https://www.chiark.greenend.org.uk/~sgtatham/putty/licence.html
+
+Fetched unmodified at build time by Userland/Application/Wine/Makefile and
+staged as /Userland/Wine/Programs/PuTTY/putty.exe, with its LICENCE beside
+it. The icon (putty.png) is the 48x48 image of PuTTY's windows/putty.ico.
+
+License file:
+Docs/OSS_License/LICENSEFILE/PuTTY

@@ -248,3 +248,134 @@ rationale). Key structural differences from FAT32:
 As of this refactor, 4 filesystems (FAT32, exFAT, ISO9660, plus whichever
 pseudo-filesystems are mounted: DevFS, TmpFS, ProcFS, EtcFS) use 7–8 of the 16
 mount slots at boot, leaving headroom for a POSIX-style runtime `mount(2)`.
+
+## 8. File timestamps
+
+Until 2026-11 no filesystem kept times: the Linux layer filled `st_atime`,
+`st_mtime` and `st_ctime` with the current time for every node, so every file
+looked modified each time it was looked at. Wine compares `wine.inf`'s mtime
+with the one it stored in its prefix and re-ran the whole prefix update (about
+two minutes) on every start; caches keyed on mtimes (fontconfig, GTK's icon
+cache) never validated.
+
+Times are now asked of the filesystem through two optional hooks
+(`Kernel/include/kernel/interfaces/vfs_times.h` has the types):
+
+```c
+bool (*get_times)(const char *path, vfs_file_t *file, vfs_times_t *out);
+bool (*set_times)(const char *path, vfs_file_t *file,
+                  const vfs_timespec_t *atime, const vfs_timespec_t *mtime);
+```
+
+`file`, when given, is a file `find_file()` returned (stat of a path that is a
+file, or fstat); otherwise `path` names any node, directories and symlinks
+included. `vfs_times_t` holds atime, mtime, ctime and, when
+`VFS_TIMES_HAS_BTIME` is set, a creation time (statx `STATX_BTIME`).
+`vfs_get_times()` always answers: with the **boot time** when no filesystem
+records times for the node. That is the right answer for generated content
+(`/proc`, `/sys`, `/dev`) and for objects with no file behind them (sockets,
+pipes, memfds), and it never moves.
+
+| Filesystem | Where the times come from |
+|---|---|
+| tmpfs (`/tmp`, `/run`, `/var`, `/dev/shm`) | kept per slot, as Linux's tmpfs keeps them on an inode: creating a node sets all four; a write or truncate sets mtime+ctime; chmod and unlinking an open file set ctime; adding or removing a name sets the directory's mtime+ctime; the first read after a change sets atime (relatime). The four mount roots keep theirs in a small table. A directory that exists only because something was created under it has no times (boot time) until `utimensat()` records it. |
+| UDF (the LiveCD) | the File Entry's access / modification / attribute times; an Extended File Entry adds the creation time |
+| ISO9660 (fallback for the LiveCD) | the directory record's recording date, for all three; the root's comes from the PVD |
+| FAT32 | the directory entry: write time (mtime = ctime), access date, creation time. The driver stamps them on create, on every content change (at most one extra entry write per 2 s FAT step per open file), and on the parent directory's entry when a name is added or removed. Stored as UTC. Needs `driver_api_timer_t.realtime_ns` (driver API 2.4). |
+| EtcFS | boot time; `resolv.conf`'s mtime is the moment the nameserver it names last changed, which is how glibc's resolver notices a new DHCP lease |
+
+`set_times` is implemented by tmpfs and FAT32. `utimensat(2)` (and futimens,
+and the i386 `utime`/`utimes`/`futimesat` the front end forwards to it)
+honours `UTIME_NOW`/`UTIME_OMIT`, returns `ENOENT` for a missing path and
+`EROFS` for a node on media that cannot store times. `rename()`, which the VFS
+implements as copy + unlink, and `link()`, a copy, carry the source's atime and
+mtime over to the new name.
+
+Filesystem modules see the same pair as `fs_module_ops_t::get_times` /
+`::set_times` (a `void *handle` in place of the `vfs_file_t`);
+`FS_VFS_Bridge.c` routes them.
+
+Native programs read them with `file_get_info(path, &info, want)`
+(SYSCALL_FILE_GET_INFO, 281; `Userland/API/Source/File.h`): the four times,
+the stored permission bits, a symlink's target and, with
+`FILE_INFO_WANT_WRITABLE`, whether a directory takes new files
+(`vfs_dir_is_writable()`). It asks `vfs_get_times()` by path and never has a
+filesystem look the node up as a file, so unlike the native `file_stat()` --
+and the Linux `stat()`, see the note below -- it allocates nothing on UDF,
+ISO9660, FAT32 or EtcFS. The file manager calls it once per directory entry.
+
+The native `file_dirent_t` (`file_readdir()`) is the kernel's
+`vfs_dirent_t` byte for byte: `name[256]`, `is_dir`, `size`. It used to be a
+FAT-style record whose `attributes` byte the kernel never wrote, so callers
+that tested `attributes & 0x10` for "directory" -- the libc's `readdir()`
+`d_type` among them -- read whatever their stack held.
+
+Known leak, not fixed: the Linux `stat()` path (`linux_fill_stat_for_path()`)
+and the native `file_stat()` call `vfs_find_file()` and never close what it
+returns. On the filesystem modules the bridge allocates an `fs_open_t` plus a
+handle per lookup (about 3 KiB for UDF; EtcFS 4 KiB). Closing it blindly is
+not a fix: tmpfs `close_file` decrements an open count that a lookup never
+incremented.
+
+## 9. Permission bits
+
+Modes are stored only where a filesystem keeps them: tmpfs, per slot. Two
+optional hooks carry them:
+
+```c
+bool    (*set_mode)(const char *path, uint32_t mode);
+int32_t (*get_mode)(const char *path, vfs_file_t *file);
+```
+
+The VFS create hooks take no mode, so `open(O_CREAT)`, `mkdir()` and
+`chmod()` apply theirs with `set_mode()` once the node exists. `get_mode()`
+answers for an open file (`file`, which `fstat()` has) or a path; `-1` means
+"no mode stored here", and the caller then picks a default.
+`vfs_get_mode(path)` and `vfs_get_file_mode(file)` are the two entry points.
+
+| Asked through | Stored mode | Default when none is stored |
+|---|---|---|
+| `stat()` of a file | `vfs_get_mode(path)` | 0644 |
+| `fstat()` of a file | `vfs_get_file_mode(&vf)` | 0644 when the descriptor or the filesystem can write, else 0444 |
+| `stat()` / `fstat()` of a directory | `vfs_get_mode(path)` | 0755 |
+
+`fstat()` used to take a file's mode from how the **descriptor** was opened
+(`writable ? 0644 : 0444`). That broke every `DeleteFile()` under Wine.
+wineserver opens a file read-only to delete it (`FILE_DELETE_ON_CLOSE`),
+`fstat()`s the descriptor, and refuses with `STATUS_CANNOT_DELETE` when no
+write bit is set. The resulting `ERROR_ACCESS_DENIED` is what NSIS
+installers report as "Can't initialize plug-ins directory": their `$PLUGINSDIR`
+is a `GetTempFileName()` file, deleted and then recreated as a directory.
+
+No umask is applied: `umask()` reports 022 and stores nothing, so a node
+gets exactly the mode its creator asked for.
+
+## 10. tmpfs file storage
+
+tmpfs (`Core/vfs/TmpFS.c`; `/tmp`, `/run`, `/var`, `/dev/shm`) keeps each
+file's bytes in one of two places:
+
+- **The kernel heap**, for files under 64 KiB (`TMPFS_PAGE_BACKED_MIN`).
+- **A table of 64 KiB page runs** (`TMPFS_CHUNK`) for larger files. A file
+  that crosses 64 KiB moves from the heap into its first chunk.
+
+Growing a file allocates more chunks and copies nothing. A file mapped
+`MAP_SHARED` moves into a shared-memory object instead (`tmpfs_share_mapping()`)
+and back into chunks when a write grows it past the object.
+
+Large files used to be one physically contiguous run, grown by a quarter
+with a copy each time. Growing a file meant finding a free run 1.25 times
+its size while the old run was still held. Once free memory was fragmented,
+no file in `/tmp` could pass about 230 MB, and a `dd` there failed with an
+I/O error. Steam's update could not write `libcef.dll` (about 330 MB) into
+the Wine prefix in `/tmp/wine`, and stopped with "Failed to unzip item".
+
+Closing the last open fd still gives back the growth slack: whole chunks
+past the file's size are freed (`tmpfs_trim_locked()`).
+
+`Core/vfs/Tests/run.sh` builds the real `TmpFS.c` on the host, against
+stand-ins in `Tests/stub/`. It mirrors random writes in a plain buffer and
+compares after every step. The operations include writes across chunk
+boundaries and past the end, truncates, last closes, `MAP_SHARED` moves and
+an allocation that fails part-way. It finally checks that no page run is
+still allocated after every file is unlinked.

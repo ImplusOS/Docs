@@ -286,11 +286,96 @@ programs run by the translator, section 7, live in it too):
   in refused `mmap()` calls before reaching 16 TiB.
 - Below 256 GiB everything is the kernel's identity map, shared by
   every process: fixed mappings there fail, except in the low *shadow
-  window* `[0x70000000, 0x80000000)`, whose RAM is withheld at boot. A
-  process may map its own pages there (Wine's `KUSER_SHARED_DATA` at
-  `0x7ffe0000` and its low reservations); the tables on the way are made
+  windows* (`paging_is_user_shadow_window()`):
+  - `[0x70000000, 0x80000000)`, whose RAM is withheld at boot: Wine's
+    `KUSER_SHARED_DATA` at `0x7ffe0000` and its low reservations;
+  - `[0x10000, 0x08000000)` (`PAGING_WIN_EXE_BASE`/`_LIMIT`), which is
+    flash and MMIO on QEMU `virt`, not RAM: where a Windows executable
+    without relocations is placed (0x400000) and where WoW64 puts 32-bit
+    heaps and stacks;
+  - the part of QEMU `virt`'s 32-bit PCIe MMIO aperture
+    `[0x10000000, 0x3eff0000)` that no BAR can reach
+    (`g_paging_win_hole_base`/`_limit`, set by `arm64_win_hole_setup()` in
+    `kernel_main.c` after the PCI scan; it reads the BAR registers and
+    bounds each BAR by its alignment instead of sizing it). Under EDK2 the
+    32-bit BARs sit at the bottom, so this is
+    `[0x11000000, 0x3eff0000)`, about 736 MiB with no RAM behind it. Before
+    it, a 32-bit Windows program had 384 MiB in all, the top 256 MiB shared
+    with Wine's 32-bit DLLs. Steam's bootstrapper buffers each package it
+    downloads in one allocation, failed to get ~100 MB contiguous, and
+    called `TerminateProcess(1)`;
+  - RAM in `[0x80000000, 0x100000000)` withheld at boot
+    (`g_paging_win_high_base`/`_limit`): the longest free run there, in
+    16 MiB steps, up to `OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MB` (1 GiB),
+    and only on a machine with at least
+    `OS_CONFIG_ARM64_WOW64_HIGH_WINDOW_MIN_RAM_MB` (6 GiB) of RAM. It is
+    usable only by 32-bit programs marked large address aware (Wine keeps
+    the others below 2 GiB), and it costs its size in RAM whether Wine runs
+    or not. Without it a 32-bit program had about 1.1 GiB in three pieces,
+    where 64-bit Windows gives it 4 GiB. Steam's client update (the second
+    stage, after the bootstrapper restarts itself) asks for one 331 MiB block
+    on top of what it already holds. The request failed, and Steam started
+    `steamerrorreporter.exe` and lost its worker threads. In the log this
+    shows as `try_map_free_area mmap() error ... range 0x100000000-...`
+    followed by `allocate_virtual_memory out of memory`. The address is
+    above 4 GiB because Wine's upward walk through its last free range only
+    checks the end of that range, not the 32-bit limit. The probe it makes
+    at 4 GiB is the one the kernel refuses with `ENOMEM` (below);
+  - RAM from exactly 4 GiB, `OS_CONFIG_ARM64_WIN64_4G_WINDOW_MB` (256 MiB),
+    withheld at boot on the same terms. It is for 64-bit programs: Wine looks
+    for some of their memory upward from 4 GiB, its per-thread kernel stacks
+    and a 64-bit image whose preferred base is taken. Without the window
+    that search stopped at once, and Wine fell back on its 32 MiB reserved
+    area at 128 TiB. The translator then keeps that area from Wine, which
+    moves the heap of a high-entropy-ASLR program back below 8 TiB (§7.4).
+
+  A process may map its own pages there. The tables on the way are made
   private to it first (`shadow_unshare_path()` in
-  `Arch/arm64/mmu/Paging_Main.c`), never written in the kernel's shared ones.
+  `Arch/arm64/mmu/Paging_Main.c`), and the kernel's shared tables are never
+  written. Inside a window an entry is the process's own when its frame is not its
+  address (`shadow_desc_is_process()`): the identity entry maps a VA to
+  itself, and no frame a process is given can equal its address there. The
+  access bits cannot tell them apart, since a `PROT_NONE` page is EL1-only
+  exactly like an identity entry. Judging by them made `mprotect()` skip such
+  a page: Wine's re-protection of a committed page never reached the
+  entry, and SteamSetup.exe faulted on memory Wine had made writable. The
+  same test decides what `munmap()`, a mapping over the entry and process
+  teardown free. Demand-paged file mappings (FileMap) ask
+  `paging_is_user_range_mapped()` there instead of a translation, because
+  the identity entry always translates.
+
+  An anonymous `MAP_FIXED` mapping there is reserved, not committed
+  (`paging_reserve_shadow_range()`): each page's entry becomes a marker
+  that is not a descriptor (`ARM64_PTE_SHADOW_RESERVED`, or `_NOACCESS` for
+  `PROT_NONE`). The demand-zero fault fills an accessible one, a `PROT_NONE`
+  one faults to the program (Wine's guard pages), and `mprotect()` only
+  switches the marker. `MAP_FIXED_NOREPLACE` takes a marked page as
+  occupied, `munmap()` turns it back into the identity entry, and `fork()`
+  passes it on. A system call may use an accessible marked page as a buffer
+  (`process_user_range_absent_file_backed()`); Wine `pread()`s PE sections
+  into memory it has just mapped. The windows used to be committed page by
+  page at `mmap()`, and Wine reserves all of each one `PROT_NONE` when it
+  starts. That cost every 64-bit Wine process the windows' size in RAM,
+  about 128 MiB each, and would have been 860 MiB with the PCIe window.
+- A refused `MAP_FIXED_NOREPLACE` (an address in the identity map) reports
+  `EEXIST` below 4 GiB and `ENOMEM` above. Wine reads `EEXIST` as "taken,
+  try the next 64 KiB" (`try_map_free_area()`); below 4 GiB the identity
+  map and the shadow windows interleave, and that walk is how Wine reaches
+  the next window. Above 4 GiB nothing can be had before the user windows
+  at 256 GiB. A native 64-bit image whose preferred base (0x180000000) is
+  taken was searched for from 4 GiB up, about four million refused calls,
+  seconds at the start of every 64-bit Wine process. With `ENOMEM` Wine
+  gives the gap up at once and goes on after its next view.
+- That next view is usually in the mmap arena (1 TiB up), so the arena
+  keeps fixed mappings apart from what `mmap(NULL)` hands out
+  (`process_user_arena_fixed()`). Below the bump cursor the arena has been
+  given out already, often to reservations nothing has touched, which the
+  page tables cannot tell from free space, so `MAP_FIXED_NOREPLACE` there
+  gets `ENOMEM`. A fixed mapping at or above the cursor moves the cursor
+  past itself, so `mmap(NULL)` can never hand out the same range. Without
+  that, a first attempt at `ENOMEM` ended with two of Wine's views
+  overlapping (`create_view: Assertion 'view->protect & VPROT_SYSTEM'
+  failed`) and `services.exe` dead during prefix creation.
 - `fork()` is copy-on-write, as on x86_64: both sides map the frame
   read-only with a software bit, and the first write copies it (or, for the
   last owner, just takes write access back).
@@ -299,9 +384,11 @@ programs run by the translator, section 7, live in it too):
   that frees them when no CPU runs on them any more (per-CPU TTBR0 tracking,
   `paging_space_active_on_any_cpu()`). A zombie nobody waited for used to
   keep its whole address space.
-- `PROT_NONE` is not enforced on pages never touched: they are filled with
-  zeroes on first access whatever the protection was. Guard pages
-  (thread stacks, Wine's) only work once committed.
+- In the mmap arena and the user windows, `PROT_NONE` is not enforced on
+  pages never touched: they are filled with zeroes on first access whatever
+  the protection was, so guard pages (glibc's thread stacks, Wine's 64-bit
+  ones) only work once committed. In the shadow windows it is enforced
+  (the `_NOACCESS` marker above).
 
 ### 6.5 Not provided (any ABI unless noted)
 
@@ -310,6 +397,118 @@ AArch64; i386 `shmctl` other than `IPC_RMID`; i386 `sendmmsg`/`recvmmsg`,
 `timer_create`, `preadv2`/`pwritev2`; AArch64 ET_EXEC images below
 0x4000000000; ioctls whose argument structures contain pointers or `long`s are
 passed to the shared code unconverted for i386.
+
+### 6.6 Network interfaces: SIOCGIF* and NETLINK_ROUTE
+
+Linux programs see at most two interfaces (`Compat/Linux/Linux_NetIf.c`):
+
+| Index | Name | Type | Address |
+|---|---|---|---|
+| 1 | `lo` | `ARPHRD_LOOPBACK`, up | 127.0.0.1/8, scope host |
+| 2 | `eth0` (once the NIC driver is up) | `ARPHRD_ETHER`, the NIC's MAC; running once it has an address | the stack's IPv4 address and mask (DHCP or the static default) |
+
+Programs ask in two ways, and both are answered:
+
+- **`SIOCGIF*` ioctls on any socket.** `SIOCGIFNAME`, `SIOCGIFINDEX`,
+  `SIOCGIFFLAGS`, `SIOCGIFMTU`, `SIOCGIFTXQLEN`, `SIOCGIFHWADDR`,
+  `SIOCGIFADDR`, `SIOCGIFNETMASK`, `SIOCGIFBRDADDR` and `SIOCGIFCONF`, the
+  last with the i386 `ifconf`/`ifreq` layout for i386 programs. Wireless
+  (`SIOCGIW*`) and ethtool requests fail, so programs treat `eth0` as wired.
+- **`socket(AF_NETLINK, SOCK_RAW|SOCK_DGRAM, NETLINK_ROUTE)`**: the
+  `RTM_GETLINK` and `RTM_GETADDR` dumps (IPv4 only), a single `RTM_GETLINK`
+  by index, and an empty dump for any other `RTM_GET*`. Other requests get
+  `NLMSG_ERROR` `-EOPNOTSUPP`. There are no change notifications: a socket
+  bound to multicast groups simply never receives anything. Other netlink
+  protocols (`NETLINK_KOBJECT_UEVENT`, ...) still fail with
+  `EPROTONOSUPPORT`.
+- **`/proc/net/route`** (and `/proc/self/net/route`): the IPv4 main table in
+  Linux's text form, with `eth0`'s default route through the gateway and
+  its subnet route. ProcFS asks the Linux layer for `/proc/net/*` through
+  `procfs_set_net_hook()`; no other file there exists. Wine's
+  `nsiproxy.sys` reads this file for `GetIpForwardTable()` and
+  `GetBestRoute()`, so without it Windows programs saw an empty route
+  table.
+
+The netlink socket is an entry of the AF_UNIX table
+(`unix_socket_create_netlink()` in `IPC/UnixSocket.c`): a datagram endpoint
+connected to itself. Blocking receives, `poll`/`epoll`, `fork` and `close`
+therefore need nothing of their own. Every way of sending (`write`, `send`,
+`sendto`, `sendmsg`) reaches the one place AF_UNIX queues a message. For a
+netlink socket that place hands the bytes to the request handler, which
+queues the answer back on the same socket. `recvmsg` reports the kernel
+(`sockaddr_nl`, pid 0) as the sender and sets `MSG_TRUNC` for a reply that
+did not fit. glibc's netlink reader requires both: it reads `nl_pid` from
+`msg_name` whether or not the kernel wrote it.
+
+Why this exists: glibc's `if_nameindex()` and `getifaddrs()` work only
+through NETLINK_ROUTE, with no fallback. Wine's `nsiproxy.sys` walks the
+result of `if_nameindex()` without checking it for NULL, so it faulted while
+holding its interface-list lock, and every later interface query (iphlpapi,
+WinHTTP's proxy autodetection) deadlocked. Steam's bootstrapper then never
+sent its first request and reported "Steam needs to be online to update".
+
+### 6.7 Blocking writes to a pipe are never short
+
+A pipe holds 64 KiB, and the kernel cannot sleep in the middle of a syscall
+and resume it: a blocking call waits by being restarted. For a `write` or
+`writev` that has already moved part of its data, a restart would send that
+part again. So the progress is kept in the thread's record
+(`lx_write_key`/`lx_write_done`, `linux_pipe_write_all()`). The restarted
+call, recognised by its number and arguments, carries on from there and
+returns the whole count. Errors after a partial write (`EPIPE`) report the
+bytes that went through, as Linux does. Non-blocking pipes still take short
+writes.
+
+Wine needs this: its server requests are a single `writev` on a pipe, and
+anything short is a protocol error ("wine client error: partial write"), so
+the thread is killed and the request never completed. nsiproxy's answer to an interface
+query is about 120 KB.
+
+A pipe's slot in the kernel's pipe table is chosen and claimed under the
+file-table lock, the lock that also frees it (`syscall_file_pipe()` in
+`Core/syscall/Syscall_File.c`). It used to be picked with no lock and
+marked in use only after both descriptors existed, so two `pipe()` calls at
+the same moment could share one slot. When one process then closed its
+ends, the slot was freed under the other's open descriptors, and every read
+and write on them failed with `EIO`. Two `explorer.exe` starting together
+during prefix creation hit this about once in eight boots ("wine client
+error: wakeup read: Input/output error"), and the session never got a
+desktop.
+
+### 6.8 Timed waits keep their deadline
+
+A wait cannot sleep inside the kernel either: `poll`, `ppoll`, `select`,
+`pselect6` and `epoll_wait` park for one slice (4 ms, backing off to 32 ms
+while nothing happens) and then return or restart. A finite timeout is a
+per-thread deadline (`lx_wait_remaining_ms()`), keyed by the call and its
+arguments. A restart that is not due yet goes round again, and only the
+call that finds the deadline passed reports the timeout. A signal still
+ends the wait with `EINTR` (`lx_is_signal_interruptible_wait()`).
+
+`select` and `pselect6` used to return 0 after the first slice. That
+reads as "timeout expired", and `select(0, NULL, NULL, NULL, &tv)` is how
+Wine sleeps: `NtDelayExecution()` takes a 0 for "slept". So every
+`Sleep(n)` of a Windows program ended after 4-32 ms. Steam's bootstrapper
+paces its download thread with `Sleep(250)` and posts the UI thread a
+message each time round. The UI thread fell behind that flood and never got
+back to its network loop, so the update stalled under a window that was
+never repainted. A NULL timeout still returns 0 after a slice (a wakeup
+the caller retries): restarting it in-kernel hung Xorg's input setup
+(`TODO_Doom_Xorg_MethodA.md` M23).
+
+A thread blocked in `read()` or `write()` on a pipe parks on that pipe's
+own wait channel (`poll_wait_park_chan()`, `kernel_pipe_t.rchan`/`wchan`),
+and only that pipe's writes and drains wake it. `poll_wait_notify()` wakes
+every thread parked anywhere, so a blocked pipe reader used to be woken by
+every pipe write and socket event in the system, re-run its read and park
+again. Every idle Wine thread waits like that, on its server wakeup pipe.
+With a Wine session's ~40 idle threads, each took 2-3 million wakeups and
+up to 100 s of CPU in a quarter of an hour, and together they held four of
+six CPUs. Steam's update went from ~0.17 to ~1 MB/s, and prefix creation
+up to the installer's first window from 220 to 150 s. A drain notifies
+globally only when the pipe was full, the one state a parked POLLOUT poller
+can be waiting on. Writes still notify globally, for poll/epoll/select
+readers.
 
 ## 7. Programs for the other CPU: the translator
 
@@ -443,10 +642,79 @@ image.
   reported).
 - `vfork()` is a fork; `posix_spawn()` therefore cannot report an `execve`
   failure through its shared-memory channel and reports success instead.
+- 32-bit Windows programs under Wine (WoW64) run on the arm64 kernel only.
+  Wine 10's 64-bit loader starts a PE32 in its "experimental wow64 mode" by
+  itself. What that needs, and where each piece is:
+  1. the i386 PE DLLs, from `libwine:i386` (`Vendor/LinuxRuntime/
+     packages.wine32.lock`, staged into `.../wine/i386-windows`);
+  2. 32-bit code: the translator's compatibility mode (`x86cpu_t.mode32`).
+     It handles far transfers to and from CS 0x23 (`wow64cpu.dll`),
+     `int $0x80` for `set_thread_area` (the 32-bit %fs, selector 0x63), and
+     the opcodes 64-bit mode removed. 32-bit code is translated by the JIT
+     into a cache of its own (`gthread_t.engine32`), with a 4-byte stack and
+     addresses wrapping at 4 GiB; `XL_NOJIT32=1` runs it through the
+     interpreter instead (Translator README, "32-bit code");
+  3. low memory for executables without relocations (0x400000): the exe
+     shadow window `[0x10000, 0x08000000)` (§6.4).
+
+  The Steam installer (`SteamSetup.exe`, NSIS) installs Steam, and the
+  32-bit `Steam.exe` bootstrapper validates the CDN's certificate (with
+  the CRL fetches CryptoAPI makes through wininet) and downloads its
+  336 MB update on an Apple-silicon host. Its fixes, in order:
+  - `select()` keeps its timeout (§6.8). Before, the window stayed white
+    and the download stopped.
+  - The PCIe window (§6.4). Before, it ran out of 32-bit address space
+    at 190 MB.
+  - Native MMX in the translator's JIT (Translator README).
+  - Per-pipe wait channels (§6.8). Before, every pipe write woke every
+    blocked Wine thread.
+  - A scheduler pick that scans only live process slots: one pass up to
+    `g_process_slot_limit`, where it was three passes over all 1024
+    slots of a 3.7 KB `process_t`, 60-90 us a context switch under the
+    process table lock.
+
+  Before the last two, Steam's main thread spent two thirds of its time
+  waiting for wineserver replies. It never got round to two of the ~22
+  connections it opens at once: the CDN's TLS answers sat unread until
+  Steam's 60 s timeout ("failed after 0 bytes", then "Exhausted list of
+  download hosts" and "Failed to load steamui.dll"). Now the whole update
+  downloads in about 2.5 minutes, Steam extracts it, exits 42 and restarts
+  into the client's own 240 MB update. Three more fixes got that through:
+  - the high window (§6.4), for its 331 MiB allocation;
+  - chunked tmpfs storage (VFS_and_FileSystems.md §10), for `libcef.dll`
+    (~330 MB) in `/tmp/wine`.
+
+  The 64-bit Steam client that the update installs then crashed in its
+  first seconds, on a NULL+8 read in `rep movsq`:
+  - It keeps lock-free list nodes as `(pointer << 21) | counter`, which
+    allows 43 bits of address.
+  - Its stack and the list were above 8 TiB, in Wine's top reserved area
+    `[0x7ffffe000000, 0x7fffffff0000)`. Wine had served them from there
+    because the program is built for high-entropy ASLR, and Wine gives up
+    its low reserved areas for such a program.
+  - The fix keeps that area from Wine (Translator README, "Address space
+    for Windows programs"). That works only together with the 4 GiB
+    window (§6.4), since the area had also been Wine's only place for what
+    it searches for upward from 4 GiB.
+
+  The client now runs. It reinstalls its own, already installed update on
+  every start: the manifest is downloaded, `uninstalled manifest found in
+  package\steam_client_win64 (1)` is logged, then extract, install, exit
+  42, relaunch. The following are fine: the pending manifest is unlinked,
+  `rename()` over existing and open files works, `.installed` is intact,
+  and the recorded mtimes match. Why the updater still treats that version
+  as uninstalled is open.
+
+  On the x86_64 kernel nothing of this is done: the GDT has 0x23 and the TLS
+  entries (§6.3), but a 64-bit process cannot `int $0x80`, and it can use
+  only small windows of the low 4 GiB, where WoW64 puts every 32-bit image,
+  heap and stack.
 - What runs on arm64 (QEMU HVF, 8 GiB): Chromium headless (`--dump-dom`
   with JavaScript, about 10 s) and with its X11 window through XSession
   (first-run page drawn in about 50 s); Wine 10 (`wine64 cmd.exe /c echo`,
   the prefix created on the first start in about a minute; `winecfg`
-  through XSession). Chromium's zygote and crashpad handlers outlive a
+  through XSession; PuTTY 0.85 from its Start-menu entry, which reaches
+  GitHub's `login as:` prompt over SSH -- about 140 s for the first start of
+  a boot, which builds the prefix, and about 70 s after that). Chromium's zygote and crashpad handlers outlive a
   browser that exits, keeping about 1 GiB and the profile's
   ProcessSingleton, so a second launch hands its URL to them and exits.
