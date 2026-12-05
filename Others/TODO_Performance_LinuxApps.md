@@ -86,7 +86,7 @@ Linux プログラムが最初の 1 命令を実行するまでにこれを数�
 
 ## 2. ATAPI が 1 コマンド 1 ブロック（2048 B）だった
 
-`Protocol_AHCI.c` の `atapi_read_one()` は READ(10) を常に `blocks=1` で発行し、
+`Drivers/Block/AHCI/AHCI_Protocol.c`（旧 `Platform/io/Protocol/AHCI/Protocol_AHCI.c`）の `atapi_read_one()` は READ(10) を常に `blocks=1` で発行し、
 `ahci_read()` はそれを 512 B セクタごとに呼んでいた。デマンドページングの
 先読み（`FileMap.c` の 64 KiB）が **SCSI コマンド 32 回**、各回の前にタスク
 ファイルと CI レジスタのビジーウェイト 2 本、という形になっていた。転送量は

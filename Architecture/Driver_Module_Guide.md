@@ -67,15 +67,20 @@ driver's API.
 | Input | `DEVICE_TYPE_INPUT` | `PS2_Driver.ELF` | `driver_input_t` |
 | USB Host | `DEVICE_TYPE_USB` | `USB_Driver.ELF` | `usb_master_vtable_t` |
 | NIC | `DEVICE_TYPE_NIC` | `VirtIONet_Driver.ELF`, `I219V` (Intel I219-V), `AIC8800_Driver.ELF` (Wi-Fi, with `Firmware/AIC8800` blob) | `driver_nic_t` |
-| Block | `DEVICE_TYPE_BLOCK` | `AHCI_Driver.ELF`, `NVMe_Driver.ELF`, `VirtIOBlk_Driver.ELF` | `driver_storage_t` |
+| Block | `DEVICE_TYPE_BLOCK` | `AHCI_Driver.ELF`, `ATA_Driver.ELF`, `NVMe_Driver.ELF`, `VirtIOBlk_Driver.ELF` | `driver_storage_t` |
 | Audio | `DEVICE_TYPE_AUDIO` | `AC97_Driver.ELF`, `HDA_Driver.ELF`, `VirtIOSound_Driver.ELF` | (audio API) |
-| Serial / RTC | (platform) | `Kernel/Drivers/Serial/`, `Kernel/Platform/rtc/` | — |
+| Serial | `DEVICE_TYPE_SERIAL` | `Serial_Driver.ELF` | `driver_serial_t` |
+| RTC | `DEVICE_TYPE_RTC` | `CMOS_RTC_Driver.ELF` (x86 PC CMOS; declines to load elsewhere) | `driver_rtc_t` |
 
 Source layout: driver modules live under `Kernel/Drivers/<Category>/<Driver>/`
 (`Audio/`, `Block/`, `Bus/{PCI,USB}/`, `Display/`, `FileSystem/`, `Input/`,
-`NIC/`, `Wi-Fi/`, `Serial/`). `Kernel/Drivers/ExampleDriver/` is a
-minimal template. (The CMOS RTC is a port-IO platform HAL, not a driver
-module, and lives under `Kernel/Platform/rtc/`.) The on-demand USB/PCI VID→module map is
+`NIC/`, `Wi-Fi/`, `Serial/`, `RTC/`). `Kernel/Drivers/ExampleDriver/` is a
+minimal template. The kernel has no RTC code of its own: its wall clock
+(`Core/syscall/Syscall_Clock.c`) starts from the time the boot firmware
+reported (`BOOT_INFO.BootWallClock`, UEFI `GetTime()` read by the boot
+manager just before `ExitBootServices`) and re-bases once on the first
+`driver_rtc_t` that attaches (`RTC/CMOS` on a PC). An RTC module is a critical
+kind, so it loads before userland. The on-demand USB/PCI VID→module map is
 `Kernel/Drivers/Manifest/DriverDB.txt`.
 
 ## 4. Kernel API (`driver_binary_t`)
@@ -271,8 +276,64 @@ typedef struct {
     void (*present)(void);                                  // Swap/flush buffers
     bool (*set_framebuffer)(const driver_boot_framebuffer_t *fb);
     void *(*get_framebuffer)(void);                         // Direct framebuffer access
+    /* ... modesetting, then the optional gpu_* render-engine callbacks ... */
+    const char *gpu_drm_name;                               // API 2.5: DRM driver name (e.g. "virtio_gpu")
+    const char *gpu_drm_desc;                               // API 2.5: drmGetVersion() description
+    bool (*gpu_get_pci_location)(uint8_t *bus, uint8_t *dev, uint8_t *fn); // API 2.5
+    int64_t (*gpu_drm_ioctl)(const driver_drm_services_t *drm, driver_drm_file_t *file,
+                             uint32_t nr, uint32_t arg_size, void *user_arg); // API 2.6
+    void (*gpu_drm_version)(int32_t *major, int32_t *minor, int32_t *patch);  // API 2.6
+    bool (*gpu_get_render_info)(driver_gpu_render_info_t *out);              // API 2.6
 } driver_display_t;
 ```
+
+A driver with a render engine names itself to Linux userland through the API
+2.5 fields: the kernel's DRM layer returns `gpu_drm_name` from
+`DRM_IOCTL_VERSION` (Mesa picks its Gallium driver by it) and names sync
+files after it, and sysfs reports the PCI function from
+`gpu_get_pci_location()` for the render node (and for `card0`, which the
+render engine also serves). With them left NULL the DRM layer reports its
+generic identity (`implusdrm`), so no particular GPU is named by the kernel.
+
+API 2.6 moves the driver's own UAPI out of the kernel, as Linux's DRM core
+hands a driver its ioctl table. The kernel's DRM layer (`Core/drm/DRM_Kms.c`)
+owns the generic half of a DRM file -- GEM handles, mmap, PRIME, sync_file,
+modesetting, and the ImplusOS-private `DRM_COMMAND_BASE + 0x30` scanout
+command -- and passes every other driver-private command (`DRM_COMMAND_BASE`
+.. `DRM_COMMAND_END`) to `gpu_drm_ioctl` with the command number, the
+encoded argument size and the user pointer. The driver decodes its own
+structures and reaches back through `driver_drm_services_t`: copying from and
+to user memory, creating and closing buffer objects (each with an engine
+resource and guest backing), looking one up, waiting on it (a blocking wait
+returns `DRIVER_DRM_WOULD_BLOCK`, and the caller is parked and the ioctl run
+again when fences retire), submitting a command stream, a transfer, and
+sync_files -- whose fd numbers are the caller's own, so a Linux process's
+per-process numbering never reaches the driver. Each service takes the DRM
+core's lock itself. `gpu_drm_version` gives the numbers `DRM_IOCTL_VERSION`
+reports, and `gpu_get_render_info` the render API userland sees
+(`system_graphics_info_t.render_api`: `"virgl"` and its capset). virtio_gpu's
+`DRM_IOCTL_VIRTGPU_*` live in `Drivers/Display/VirtIO/VirtIO_Drm.c`. The
+`gpu_get_capset_info` / `gpu_get_capset` slots are unused since 2.6 and left
+NULL (kept for the table's layout); a render engine is used only when its
+driver sets `gpu_drm_ioctl`.
+
+### 7.1a RTC Driver (`driver_rtc_t`, API 2.6)
+
+```c
+typedef struct {
+    const char *name;
+    bool (*read_time)(driver_rtc_time_t *out_time); // UTC; false if unreadable
+} driver_rtc_t;
+```
+
+A module with `kind = DEVICE_TYPE_RTC` and `driver_api` pointing at one of
+these. `CLOCK_REALTIME` reads it once, on a second boundary, when it attaches
+(unless `clock_settime()` has set the clock), and advances it with the
+monotonic clock after that; `SYSCALL_GET_RTC_TIME` reports that wall clock,
+not a hardware read. `Drivers/RTC/CMOS/` is the PC's MC146818 (index/data
+ports 0x70/0x71, serialised, two agreeing readings, BCD and 12-hour modes, the
+century register); it declines to load where port I/O reads a floating bus
+and on arm64, whose boards are covered by the firmware time.
 
 ### 7.2 Input Driver (`driver_input_t`)
 
@@ -428,9 +489,22 @@ typedef struct {
 
 ### AHCI Driver (`AHCI_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Block/AHCI/`
+- Source: `Kernel/Drivers/Block/AHCI/` (`AHCI_Protocol.c` is the controller
+  protocol, compiled in by `AHCI_Module.c`; it used to sit in the kernel as
+  `Platform/io/Protocol/AHCI/`)
 - AHCI SATA controller driver
 - Provides block-level read/write for disk I/O
+
+### ATA Driver (`ATA_Driver.ELF`)
+
+- Source: `Kernel/Drivers/Block/ATA/` (`ATA_Protocol.c`, compiled in by
+  `ATA_Module.c`)
+- Legacy IDE (ATA/ATAPI, PIO) at the ISA compatibility ports or a PCI IDE
+  function's I/O BARs; registers with BlockManager like the other block
+  drivers (transport `DRIVER_BLOCK_TRANSPORT_ATA`)
+- Was linked into the kernel (`Platform/io/Protocol/ATA/`) and tried as a
+  fallback by `IO_Main.c`; the kernel now speaks no storage protocol itself
+- Port I/O is x86-only: on arm64 the module loads and reports no controller
 
 ### NVMe Driver (`NVMe_Driver.ELF`)
 
@@ -456,7 +530,9 @@ typedef struct {
 
 - Source: `Kernel/Drivers/FileSystem/ISO9660/`
 - ISO9660 (CD-ROM) filesystem implementation
-- Used for booting from CD-ROM images
+- Mounts ISO9660 discs. The boot images are FAT32 disk images
+  (`VFS_and_FileSystems.md` §11), so it no longer serves the root of a
+  normal boot
 
 ### AC97 Audio Driver (`AC97_Driver.ELF`)
 

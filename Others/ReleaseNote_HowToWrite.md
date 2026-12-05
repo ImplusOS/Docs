@@ -20,11 +20,12 @@
 ## Removed
  - None as this is the first release.
 
-## About ISO distribution
+## About image distribution
  - Primary distribution is the **x86_64** image
-   (`Image/ImplusOS-x86_64-InstallMedia.iso`, built with `make image`).
+   (`Image/ImplusOS-x86_64-InstallMedia.img`, built with `make image`): a
+   GPT disk image with one FAT32 partition, written to a USB stick as is.
    The LiveCD image (`make image_livecd`) is also published for quick QEMU
    testing.
  - The **arm64** image is not distributed yet (the AArch64 kernel does not
    currently link — see `Docs/Others/TODO_OS_Refactor.md` §8).
- - SHA-256 (x86_64 InstallMedia ISO): `XXXXX`
+ - SHA-256 (x86_64 InstallMedia image): `XXXXX`

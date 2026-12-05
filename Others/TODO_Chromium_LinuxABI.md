@@ -410,6 +410,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 - [x] **イメージへの配線（opt-in）**: `WITH_GLIBC=1 make image` で `install_payload` が `glibc_image_stage`(＝`make glibc` → `build-glibc.sh stage`)を先に走らせ、`Build/x86_64/glibc/image-stage/{lib64,usr/lib}` を install payload と OS パーティションイメージの `/lib64`・`/usr/lib` に mcopy する。**既定はオフ**(`WITH_GLIBC` 未設定なら従来どおり `all`/`image` に一切影響しない)—ドキュメントの「重い glibc ビルドを既定経路に入れない／まず QEMU で 1 本確認」方針をそのまま踏襲。`/etc/ld.so.conf` は EtcFS が供給するのでイメージには入れない。
   - 第3セッション追加: `WITH_CHROME=1` はこの `WITH_GLIBC=1` を **強制**（`override`）し、さらに `com.ImplusOS.chrome` app を APP_DIRS に追加、`INSTALL_DISK_IMAGE_SIZE_MB` を 1536 に、`NotoSansJP-Regular.ttf` を `/usr/share/fonts` にステージする。`make image` 単体（引数なし）は完全に不変。
 - [x] **ランタイム補助ファイル（テキスト分）**: `Kernel/Core/vfs/EtcFS.c` に `g_etcfs_static_files[]` を追加。`/etc/nsswitch.conf`（`files dns`）、`/etc/ld.so.conf`（`/lib64` `/usr/lib` `/usr/local/lib`）、`/etc/passwd`（root/nobody）、`/etc/group`、`/etc/host.conf`、`/etc/gai.conf`（IPv4 優先）、`/etc/shells`、`/etc/os-release` を静的生成。`/etc/hosts`・`/etc/resolv.conf` は従来どおり動的生成。
+  - （2026-12-05 更新）固定内容の `/etc` ファイル（上記と `machine-id`・`localtime`・`fonts/fonts.conf`）はカーネルから外し、`Userland/RootFS/etc/` の普通のファイルとしてイメージに配置するようにした（内容はバイト一致）。EtcFS が生成するのは `/etc/hosts`・`/etc/resolv.conf` だけ -- `TODO_OS_Refactor.md` §14。
 - [~] **ロケール**: `C.UTF-8` locale-archive は未着手（バイナリ資産）。**`/etc/localtime` は実装済み**（第3セッション、EtcFS に妥当な `Etc/UTC` TZif）。
 - [ ] **動的リンカ経路の実機確認**: `ELF_Loader.c` の PT_INTERP 処理は実装済み（§3.10）。`WITH_GLIBC=1`/`WITH_CHROME=1` で実 `ld-linux-x86-64.so.2` がイメージに入るようになった。共有ライブラリ検索・mmap(MAP_FIXED)・シンボル解決がユーザ空間で完結することのブート検証が次段（この環境の対象外）。
 - [ ] **最初のマイルストーン**: `x86_64-linux-gnu` でコンパイルした `/bin/busybox` または `/bin/dash`、そして本命の `/Userland/com.ImplusOS.chrome/chrome --headless=new` の実行（§6 / P3）。ここで顕在化した `ENOSYS` を `Syscall_LinuxCompat.c` に随時追加する。
@@ -2005,6 +2006,81 @@ TCP の接続表（`Network/tcp/TCP.c` の `g_tcp_connections`）が全システ
 - arm64 で翻訳実行する Chromium を 8 GiB で 15 タブ開くと、ゲストのメモリが尽きる（`demand-zero: no free page`）。ネットワークとは別件。
 - arm64 で翻訳実行する Firefox で、コンテンツプロセスと親プロセスの `URL Classifier` スレッドが
   アドレス 0 への書き込みで落ちることがある（MOZ_CRASH の形）。未調査。
+
+---
+
+## 29. YouTube を開くと GPU アクセラレーションが無効になる — DRM ファイルごとの GEM ハンドル表（128）が足りなかった (2026-12-04)
+
+（§28 の番号は `Tools/virglhost/README.md` と `Makefile` が virglrenderer パッチの記録用に参照している。）
+
+**症状**: macOS ホスト（qemu-virgl + `Tools/virglhost` のパッチ済み virglrenderer）で、
+起動直後の chrome://gpu はハードウェア描画（`ANGLE (Mesa, virgl (ANGLE (Apple Apple M3 ...)))`）なのに、
+YouTube などを見た後に開くと GPU の機能がソフトウェアになっている。
+
+### 29.1 原因
+
+virgl では Mesa が作るテクスチャ・レンダバッファ・バッファオブジェクトの 1 つ 1 つがホストのリソースで、
+それぞれが GEM ハンドルを 1 つ持つ。そのハンドル表（`Core/drm/DRM_Kms.c` の
+`drm_render_session_t.dumbs[DRM_MAX_DUMB]`）が、DRM ファイル 1 つにつき 128 枠しかなかった。
+Chromium の GPU プロセスは DRI3 で受け取った 1 つのファイルにすべてを作る。
+
+YouTube の再生ページ（arm64 HVF、8 GiB、`--use-angle=gles --ignore-gpu-blocklist`）で計装して見たもの:
+
+```
+render BO high-water (session,used) ... b=0x80      ← GPU プロセスが 128 個に達する
+create_res: BO table full                           ← 129 個目の RESOURCE_CREATE が ENOMEM
+GL call ...bufferData(...) generated error 0x00000505   (GL_OUT_OF_MEMORY)
+SharedContextState context lost via Skia OOM.
+Restarting GPU process due to unrecoverable error. Context was lost.
+GPU process exited unexpectedly: exit_code=8704
+The GPU process has crashed 1 time(s) → 2 → 3 （約 20 秒で 3 回）
+Reinitialized the GPU process after a crash. The reported initialization time was 0 ms
+```
+
+作り直された GPU プロセスも同じページで 128 個に達するので、3 回落ちる。Chromium は 3 回目でハードウェア描画を
+あきらめ、以後そのブラウザのセッションはソフトウェア合成になる。これが chrome://gpu の「無効」である。
+`example.com` のような軽いページでは 128 個に届かないので、起動直後は有効に見える。
+同じ計測で、PRIME（dma-buf）の表（全体で 128）は 8 枠未満、sync_file の表（1024）は 32 枠未満しか使っていなかった。
+
+### 29.2 修正
+
+`Core/drm/DRM_Kms.c`: card セッションと render セッションの固定配列を、伸びるハンドル表 `drm_bo_table_t` に替えた。
+
+- 64 枠のチャンクを必要なときに `malloc()` で足す。上限は 1 ファイル 16384 個（`DRM_BO_MAX_PER_FILE`）。
+  確保したチャンクは動かさないので、`g_lock` を持っている間の `drm_dumb_t *` は従来どおり有効である。
+  チャンクはセッションを閉じるとき（`session_free` / `render_session_free` / `drm_kms_close`）に解放する。
+- ハンドルの下位 15 ビットを「枠番号 + 1」にした。検索は O(1) になり、EXECBUFFER のハンドルごとに
+  表全体をなめていた走査が無くなった。上位 16 ビットは表ごとの通し番号で、閉じた直後の枠を使い回しても
+  別のハンドルになる（以前の単調増加カウンタと同じく、フレームバッファやスキャンアウト読み戻しが持つ古いハンドルは
+  新しいバッファに解決されない）。ハンドルは 2^31 未満に収まる。
+- 空き枠の検索は前回の位置から続ける（next-fit）。
+- EXECBUFFER の `num_bo_handles` の上限も 128 から `DRM_BO_MAX_PER_FILE` にした。
+
+### 29.3 確認
+
+arm64 HVF、qemu-virgl + パッチ済み virglrenderer、8 GiB、同じ YouTube 動画（AV1 854x480）。
+DevTools（`--remote-debugging-port=9222` を `hostfwd` でホストの 19222 に転送）の
+`SystemInfo.getInfo` で chrome://gpu と同じ `featureStatus` を見た。
+
+| | GPU プロセスのクラッシュ | 同時に持った BO | featureStatus（数分後） |
+|---|---|---|---|
+| 修正前 | 約 20 秒で 3 回、以後ソフトウェア | 128 で頭打ち | （ソフトウェアに落ちた） |
+| 修正後 | 0 回（5 分以上） | 128 を超えた（表は 192 枠に伸びた） | gpu_compositing / rasterization / video_decode / webgl すべて enabled |
+
+- 修正後は動画が再生され（AV1 のソフトウェアデコードは翻訳実行なのでフレーム落ちが多い）、ページの文字も GPU ラスタで正しく描かれた。
+- x86_64 は `DRM_Kms.c` のコンパイル（警告なし）のみ確認した。コードはアーキテクチャに依存しない。
+
+### 29.4 残り（今回は直していない）
+
+- 3 回目の確認実行で、数分後に YouTube のプレーヤーが「Something went wrong」になった。同時に
+  YouTube の Service Worker の IndexedDB が `Failed to GetKeyGeneratorCurrentNumber` /
+  `Maximum key generator value reached` を出していた。GPU の状態は enabled のままで、同じカーネルの 2 回目の実行では
+  出ていない。DRM とは別件（未調査）。
+- `content/utility/services.cc: Check failed: on_device_model::WasPreSandboxInitCalled()` で
+  on-device model のユーティリティプロセスが落ちる。GPU とは無関係（未調査）。
+- BO ごとに物理的に連続したページを確保している（`drm_pages_alloc`）。長く使ってメモリが断片化すると、
+  大きなテクスチャで同じ ENOMEM → コンテキスト喪失になりうる。virtio-gpu の ATTACH_BACKING は
+  複数エントリを受け付けるので、ページ単位の散在確保にできる。
 
 ---
 

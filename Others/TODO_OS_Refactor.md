@@ -29,19 +29,23 @@
 >   `kernel_main.c all_fs_initialize()` は FS 名を一切知らない。
 > - **擬似FS**: devfs/tmpfs/procfs/etcfs/DRM のリストとマウント先を
 >   新設 `Kernel/Core/vfs/VFS_Pseudo.c` のテーブルへ移動。`kernel_main.c` は
->   `vfs_mount_pseudo_filesystems()` を呼ぶだけ。
+>   `vfs_mount_pseudo_filesystems()` を呼ぶだけ。（2026-12-05: etcfs は廃止、
+>   `/etc` は tmpfs のオーバーレイ。14章）
 > - **ネットワーク**: `network_stack_init()` の
 >   `ethernet_init()/arp_init()/…` 直列呼び出しを撤廃。
 >   `network_builtin_drivers_init_all()` が `NetworkBuiltinDrivers.c` の
 >   `deps[]` からトポロジカル順を解いて各層 init を駆動する（9.2 の
 >   `deps[]` が初めて load-bearing になった）。ランタイム経路
->   （`ethernet_poll()` / `ipv4_process_timer()` / DHCP リトライ）は直呼びのまま。
+>   （`ethernet_poll()` / `ipv4_process_timer()`）は直呼びのまま。DHCP は
+>   2026-12-05 にカーネルから Userland のサービスへ移した（14章）。
 > - **入力**: `PS2_Client.c` / `driver_manager_get_ps2_driver()` の
 >   `"PS2_Driver.ELF"` 名指しを撤廃し `DEVICE_TYPE_INPUT` の先頭ドライバに。
 > - **RTC**: `Kernel/Drivers/RTC/` → `Kernel/Platform/rtc/`（port-IO の
 >   プラットフォーム HAL でありドライバモジュールではない）。syscall/Compat の
 >   include から `Drivers/` が消えた。`PlatformBuiltinDrivers.c` が
->   呼出可能な vtable 付きで DeviceRegistry 登録。
+>   呼出可能な vtable 付きで DeviceRegistry 登録。（2026-12-05: `Platform/rtc`
+>   は削除。CMOS は `Drivers/RTC/CMOS` のモジュール、arm64 はファームウェア
+>   時刻。14章）
 > - **DriverDB (A8)**: `DriverDB.c` にドライバ名のハードコードは元から無し
 >   （VID/PID→ELF 名は外部マニフェスト `Manifest/DriverDB.txt` のみが持つ、
 >   Linux の modalias 相当）。コード変更不要。
@@ -391,7 +395,7 @@ gcc-x86-64-elf` のような Ubuntu 固有パッケージ（Debian/Ubuntu 限定
 |---|---|---|
 | `FileSystem/FAT32`, `FileSystem/ISO9660` | 1駆動につき1プロキシ+1VFSアダプタ | **廃止**。フェーズ2で汎用FS登録機構に置換 |
 | `PCI/PCI_Client.c` | PCIバス列挙のカーネル側ゲートウェイ、`BusRegistry` の直接の呼び出し元 | `Kernel/Drivers/Bus/PCI/` に統合し実装を残す（名前だけ変更） |
-| `USB/USB_Client.c` | USBバス列挙のカーネル側ゲートウェイ | `Kernel/Drivers/Bus/USB/` に統合 |
+| `USB/USB_Client.c` | USBバス列挙のカーネル側ゲートウェイ | `Kernel/Drivers/Bus/USB/` に統合（2026-12-05: `Drivers/Module/USB_Client.c` と `USB_Driver_API.h` は削除。USB マスストレージは `USB_Driver.ELF` が BlockManager に登録する経路だけになった -- 14章） |
 | `NIC/NIC.c` | 複数NICドライバの汎用ディスパッチ層 | `Kernel/Drivers/Module/NicManager.c` と機能重複がないか確認の上、`Module/` に統合するか独立の `Kernel/Drivers/Net/` に置く |
 | `Display/Display_Main.c` | ディスプレイドライバ選択・共通処理 | `Kernel/Drivers/Module/DisplayManager.c` との統合を検討 |
 | `PS2/PS2_Client.c`, `Evdev/Evdev_Client.c` | 入力デバイスのカーネル側ゲートウェイ | `Kernel/Drivers/Input/` に統合 |
@@ -768,6 +772,11 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
    死んだ条件分岐。削除する。
 5. `Kernel/Core/elf/ELF_Loader.c` 内の同種の `#ifdef` も同じ方針で
    `arch_ops_t` 経由に揃える（要調査: 具体的にどの分岐か）。
+6. **ユーザ空間アドレス窓の予約**（2026-12-05 完了）: x86_64 の ET_EXEC/Wine/i386
+   窓と arm64 の Wine 用窓（low/high/4G/exe、PCI 走査後の MMIO 窓）を
+   `kernel_main.c` の `#ifdef` から `Arch/<arch>/mmu/UserWindows.c` へ移し、
+   `arch_ops_t.reserve_user_windows`（pmm フェーズ末）と
+   `.user_windows_after_pci`（display_init 後）から呼ぶ -- 14章。
 
 ### 8.2 GDT/IDT ヘッダの扱い
 
@@ -816,8 +825,8 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
   （`process_preempt_from_user_irq_arm64`）。
 - SMP: ACPI MADT GICC の MPIDR と FADT ARM_BOOT_ARCH（HVC/SMC）から PSCI
   `CPU_ON` で AP 起動、GICv3 再分配器の CPU 毎検出、再スケジュール SGI。
-- その他: PL031 RTC、PSCI `SYSTEM_OFF`/`SYSTEM_RESET`、PCI ECAM は
-  `map_mmio_virt` の戻り値経由。
+- その他: PL031 RTC（2026-12-05 に削除。壁時計は UEFI `GetTime()`、14章）、
+  PSCI `SYSTEM_OFF`/`SYSTEM_RESET`、PCI ECAM は `map_mmio_virt` の戻り値経由。
 
 残課題（x86_64 との差）:
 
@@ -1101,3 +1110,113 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
 各フェーズ着手時に、このファイルの該当セクションへ `- [ ]` 形式のチェックリストを
 追記し、完了したサブタスクにチェックを入れていく運用とする（フェーズ0の現状調査は
 本ドキュメント作成時点で完了しているため、以降のセクションから運用を開始する）。
+
+---
+
+## 14. Kernel から特定アプリ・サービス・ドライバ・ハードウェア向け処理を外す（2026-12-05）
+
+方針: カーネル本体（`Core/`, `Platform/`, `Drivers/Module/` の常駐部）は特定の
+アプリケーション・サービス・ドライバ・ハードウェアを名指ししない。名指しが要る
+処理はドライバモジュール、arch 層、Userland のいずれかへ置く。
+
+### 14.1 完了
+
+- [x] **ストレージプロトコル**: `Platform/io/Protocol/{AHCI,ATA,USB_MassStorage}` を
+  カーネルから削除。AHCI は `Drivers/Block/AHCI/AHCI_Protocol.c`（`AHCI_Driver.ELF`
+  に同梱）、ATA/ATAPI は新モジュール `Drivers/Block/ATA/`（`ATA_Driver.ELF`、
+  PCI IDE 機能の探索は PCI バス API 経由。arm64 では何も検出せずに終わる）、USB
+  マスストレージは `USB_Driver.ELF` の BlockManager 経路のみ。`IO_Main.c` は
+  BlockManager だけを見る。`Drivers/Module/USB_Client.c`, `USB_Driver_API.h` 削除。
+  `PS2_Input.h` は `Drivers/Input/PS2/` へ。
+- [x] **/etc の固定ファイル**: `EtcFS.c` が埋め込んでいた passwd, group,
+  nsswitch.conf, ld.so.conf, machine-id, host.conf, gai.conf, shells, os-release,
+  localtime, fonts/fonts.conf（Noto Sans JP の指定を含む）を `Userland/RootFS/etc/`
+  の普通のファイルにし、`STAGE_ROOTFS` / `STAGE_ROOTFS_FAT`（トップ `Makefile`）で
+  全イメージへ配置。内容はバイト一致。EtcFS に残ったカーネル状態由来の
+  `/etc/hosts`, `/etc/resolv.conf` も下の DHCP の項で EtcFS ごと廃止。
+- [x] **PCI ベンダ/デバイス名表**: `SystemInfo.c` の名前表と独自の PCI コンフィグ
+  空間スキャンを削除。カーネルは PCI バス層の列挙結果（ID だけ）を返し、名前は
+  `Userland/API/Source/PciNames.h` を使って `Syscalls.c`（`os_get_device_info`,
+  `os_get_graphics_info`）が埋める。
+- [x] **DRM ノードの GPU 名**: `DRM_Kms.c` と `SysFS.c` から `"virtio_gpu"` の
+  決め打ちと VirtIO GPU の PCI 探索を削除。ドライバ API 2.5 の
+  `driver_display_t.gpu_drm_name` / `gpu_drm_desc` / `gpu_get_pci_location` を
+  VirtIO ドライバが返し、DRM_IOCTL_VERSION・sync_file 名・sysfs の DRIVER= と PCI
+  位置はそこから作る。レンダエンジンが無ければ汎用名 `implusdrm`。virgl
+  コンテキストのデバッグ名も `"ImplusOS Mesa"` 固定から呼び出しプロセス名へ。
+- [x] **Wine/i386 用ユーザ空間アドレス窓**: 8.1章6項。
+
+検証（2026-12-05）: 両アーキの kernel/ドライバ/アプリ/LiveCD ビルド成功。QEMU で
+arm64（HVF、virtio-blk、virtio-gpu と virtio-gpu-gl の両方）、x86_64（TCG、q35+AHCI
+CD と pc+PIIX IDE CD）を起動し、/etc の全ファイル、/sys の DRM ノード（virgl 時
+`DRIVER=virtio_gpu`、PCI 00:04.0）、PCI/GPU 名、ディスク（AHCI / ATA / VirtIO-Blk の
+各モジュール経由）を一時プローブで確認。
+
+- [x] **virtgpu の DRM ioctl UAPI**: `DRM_NR_VIRTGPU_*` の番号・構造体・処理を
+  `DRM_Kms.c` から `Drivers/Display/VirtIO/VirtIO_Drm.c`（`VirtIO_Driver.ELF`）へ。
+  ドライバ API 2.6: `driver_display_t.gpu_drm_ioctl` が DRM コア未処理の
+  ドライバ固有コマンド（`DRM_COMMAND_BASE`..`DRM_COMMAND_END`、ImplusOS 独自の
+  scanout 0x70 を除く）を受け、`driver_drm_services_t`（ユーザコピー、BO 作成・
+  クローズ・照会・待機、submit、transfer、コンテキスト、sync_file）で DRM コアへ
+  戻る。DRM コアは GEM/PRIME/mmap/sync_file/KMS の汎用部だけを持つ。待機は
+  `DRIVER_DRM_WOULD_BLOCK` で従来どおり park + 再実行。Linux の EXECBUFFER の
+  fence fd 変換（`Syscall_LinuxCompat.c` の `LX_VIRTGPU_EXECBUF` 分岐）も廃止し、
+  `drm_set_fd_hooks()`（Linux 層が登録、`unix_socket_set_fd_hooks` と同じ形）で
+  ドライバが扱う fd は呼び出し側の番号になる。`DRM_IOCTL_VERSION` の版数は
+  `gpu_drm_version`。
+- [x] **PL031 RTC の固定ベース / RTC 全般**: `Platform/rtc/`（CMOS と PL031
+  `0x09010000`）を削除。ブートマネージャが `ExitBootServices` 直前に UEFI
+  `GetTime()` を読み `BOOT_INFO.BootWallClock`（Unix 秒、末尾に追加）で渡し、
+  `CLOCK_REALTIME` はこれを単調時計 0 の時刻として起点にする。最初に attach した
+  `DEVICE_TYPE_RTC` ドライバ（`driver_rtc_t`、API 2.6）があればその値で一度だけ
+  張り直す（`clock_settime()` 後は張り直さない）。PC の CMOS は新モジュール
+  `Drivers/RTC/CMOS/`（`CMOS_RTC_Driver.ELF`、critical 種別。UIP 待ち・2 回一致
+  読み・BCD/12h・世紀レジスタ。arm64 とポートが浮いている機械ではロードを
+  辞退）。`SYSCALL_GET_RTC_TIME` はこの壁時計の UTC 日時を返す。どちらの時刻源を
+  使ったかは `[clock] wall clock from ...` としてカーネルログに出る。
+- [x] **DHCP クライアントと resolv.conf 生成**: `Network/dhcp/`, `EtcFS.c` と
+  `SYSCALL_NET_GET_DHCP_DNS`（267）を削除。DHCP は Userland のサービス
+  `com.ImplusOS.dhcpclient`（init が最初に起動）。カーネルは汎用の
+  `SYSCALL_NET_GET_LINK`（282、リンク状態・世代・MAC・IPv4）、`NET_SET_IPV4`
+  （283）、`UDP_SEND_FROM`（284、送信元 0.0.0.0 は 255.255.255.255 宛てだけ）を
+  出す。リンク世代はリンクアップごとに増え、サービスはそれを見て DISCOVER から
+  やり直す。リース取得で `/etc/resolv.conf`, `/etc/hosts`, `/run/dhcp/lease` を
+  一時ファイル + rename で書く。`/etc` は起動メディアの上に重ねた tmpfs
+  （`vfs_mount_overlay()`）で、読み出しは下層へフォールスルー、`opendir` は層を
+  合わせた一覧（上の層にある名前は下で出さない）。既定値は
+  `Userland/RootFS/etc/{hosts,resolv.conf}`（QEMU user-net）。I_libc の
+  リゾルバは `/etc/resolv.conf` の最初の `nameserver` を使う。
+- [x] **`SYSTEM_GRAPHICS_ACCEL_VIRGL` と capset 判定**: `SystemInfo.c` は
+  `gpu_get_render_info`（API 2.6、`driver_gpu_render_info_t`）でドライバに
+  レンダ API 名と capset を聞くだけ。`system_graphics_info_t` に
+  `render_api[16]`（例 `"virgl"`）を追加し、
+  `SYSTEM_GRAPHICS_ACCEL_VIRGL`（bit 1）は欠番。`gpu_get_capset_info` /
+  `gpu_get_capset` スロットは表の配置のため残して NULL。
+
+検証（2026-12-05、上の 4 項目）: 両アーキの kernel/ドライバ/アプリ/LiveCD
+ビルド成功、tmpfs ホストテスト成功。一時プローブ（検証後に削除）で:
+x86_64（TCG、q35）と arm64（HVF、virtio-gpu-gl + qemu-virgl）の両方で DHCP
+リース（10.0.2.15/24, gw 10.0.2.2, dns 10.0.2.3）、`/etc/resolv.conf`・
+`/etc/hosts`・`/run/dhcp/lease` の内容、`/etc` の一覧（メディアの 16 項目、
+重複なし）、`/etc` への作成と削除、DNS 解決、壁時計（ホスト時刻と一致。x86_64 は
+CMOS モジュール、arm64 はファームウェア時刻）。arm64 virgl で virtgpu の
+VERSION（virtio_gpu 0.1.0）・GETPARAM・GET_CAPS・CONTEXT_INIT（2 回目 EEXIST）・
+RESOURCE_CREATE/INFO・MAP+mmap・TRANSFER_TO/FROM_HOST（往復一致）・WAIT
+（NOWAIT は EBUSY）・EXECBUFFER（out fence fd → in fence、40/64 バイト両形式、
+不正フラグ EOPNOTSUPP）・BLOB（EOPNOTSUPP）・GEM_CLOSE。Linux 側は Xorg
+（x86_64、トランスレータ経由）が glamor を virgl（Mesa virtio_gpu）で初期化し
+xterm まで起動。x86_64 の標準 VGA ではレンダノードは汎用名 `implusdrm` で、
+ドライバ固有 ioctl は ENOTTY。
+
+既知（従来から）: ネイティブ ABI のプロセスが VIRTGPU_WAIT をブロッキングで
+呼ぶと `DRM_WOULD_BLOCK`（-513）がそのまま返る。park + 再実行は Linux ABI の
+ioctl 経路にしかない（WM は NOWAIT でポーリングしているので影響なし）。
+
+### 14.2 未対応（カーネルに残したもの）
+
+- [ ] **Linux プロセスの既定環境変数**（`ProcessManager_Create.c`）と **spawn 時の
+  cwd = 実行ファイルのディレクトリ**: 前者は Linux ABI 全体の既定値、後者は Doom が
+  きっかけだが一般的な挙動として入っているので、ここでは残した。
+- [ ] PCI 名表の `8086:29C0` は「Intel ICH9 ATA Controller」となっているが実際は
+  Q35 のホストブリッジ（カーネルにあった表をそのまま移したもの）。
+

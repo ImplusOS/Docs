@@ -29,7 +29,7 @@ path on x86-64) into physical memory and entered with paging already enabled.
 │                                                                 │
 │  ┌───────────┐ ┌─────────┐ ┌─────┐ ┌───────┐ ┌──────────────┐ │
 │  │ Memory /  │ │ GDT /   │ │ SMP │ │ ACPI  │ │ Timer /      │ │
-│  │ Paging    │ │ IDT     │ │     │ │ APIC  │ │ RTC          │ │
+│  │ Paging    │ │ IDT     │ │     │ │ APIC  │ │ Wall clock   │ │
 │  └───────────┘ └─────────┘ └─────┘ └───────┘ └──────────────┘ │
 │                                                                 │
 ├─────────────────────────────────────────────────────────────────┤
@@ -82,7 +82,7 @@ serial by `boot_profile_dump("boot")`.
 | 9 | `driver_module_critical` | Each module's critical-path init, IRQs disabled |
 | 10 | `input_init` | PS/2 and USB HID input |
 | 11 | `disk_io_init` | Block device probing (AHCI/NVMe/VirtIO-Blk/USB Mass Storage) |
-| 12 | `fs_init` | VFS mount table: FAT32, exFAT, ISO9660, DevFS, TmpFS, ProcFS, EtcFS |
+| 12 | `fs_init` | VFS mount table: UDF, ISO9660, FAT32, exFAT, SysFS, DevFS, TmpFS (incl. the `/etc` overlay), ProcFS |
 | 13 | `display_init` | Framebuffer/GPU driver selection |
 | 14 | `process_manager` | Process table, scheduler |
 | 15 | `kernel_services` | `ipc_init()`, `syscall_file_init()`, remaining kernel services |
@@ -224,7 +224,7 @@ arm64 convention:
 | 100–109 | Network (TCP/UDP) | connect, listen, accept, send, recv, close, get_state |
 | 110–124 | Process Ext. | waitpid, getppid, sleep, getcwd, proc info, spawn with args, launch args |
 | 130–145 | Socket API | socket, connect, bind, listen, accept, send, recv, get_info, set/get option, shutdown |
-| 140 | RTC | get_rtc_time |
+| 140 | Clock | get_rtc_time (the wall clock as a UTC date, `Syscall_Clock.c`; not a hardware read) |
 | 150–159 | Memory Ext. | mprotect, munmap, mremap, getuid/gid/tid |
 | 160–179 | Epoll/Clock/Linux | epoll, clock_gettime, readv, writev, ioctl, fcntl, access, poll |
 | 180–195 | Futex/Clone/Signal/SHM | futex, clone, rt_sigaction, fork, execve, shm_create/grant/map/unmap/close |
@@ -237,7 +237,8 @@ arm64 convention:
 | 240–243 | KVM | open, ioctl, close, mmap |
 | 250–254 | System | shutdown, reboot, shutdown broadcast, get total/used memory |
 | 260–261 | Debug | get_proc_debug_info, get_os_debug_info |
-| 262–267 | Wi-Fi / DHCP | wifi scan_start / get_scan_results / connect / disconnect / get_status, net_get_dhcp_dns |
+| 262–266 | Wi-Fi | wifi scan_start / get_scan_results / connect / disconnect / get_status (267, net_get_dhcp_dns, was removed with the kernel DHCP client) |
+| 282–284 | Network config | net_get_link (link state/generation, MAC, IPv4), net_set_ipv4, udp_send_from (source 0.0.0.0 towards the limited broadcast) -- what `com.ImplusOS.dhcpclient` uses |
 | 279–280 | Sys Info (usage) | get_disk_stats (per-disk I/O counters and busy time, `Platform/io/IO_Stats.c`), get_gpu_usage (per-engine busy time, presents, GPU buffer memory, `Core/sysinfo/GpuStats.c`) |
 
 Exact numbers and any additions live in `Kernel/Core/syscall/Syscall_Main.h`
@@ -307,7 +308,7 @@ The window manager uses IPC messages for all GUI operations:
 
 ```
 ┌────────────────────────────────────────┐
-│       UDP / TCP / ICMP / DHCP         │
+│          UDP / TCP / ICMP             │
 ├────────────────────────────────────────┤
 │               IPv4                     │
 ├────────────────────────────────────────┤
@@ -325,8 +326,9 @@ The window manager uses IPC messages for all GUI operations:
 - **UDP**: Connectionless datagrams, port binding
 - **TCP**: Full connection lifecycle (connect, listen, accept, send, recv, close, state machine)
 - **ICMP**: Echo request/reply (ping)
-- **DHCP**: Client for dynamic IP configuration, driven centrally from
-  `network_stack_on_timer_tick()` (see `Docs/Architecture/Network_Stack.md`)
+- **DHCP**: not in the kernel -- the userland service `com.ImplusOS.dhcpclient`
+  configures the address through SYSCALL_NET_GET_LINK / NET_SET_IPV4 /
+  UDP_SEND_FROM and writes `/etc/resolv.conf` (`Docs/Architecture/Network_Stack.md` §6)
 - **DNS**: Resolver (userland, libc `getaddrinfo` → `libc/I_libc/Source/src/resolv.c`)
 - **TLS**: Record layer + TLS 1.3 key schedule and the underlying crypto
   primitives live in `Library/Crypto/` (shared kernel/userland source)

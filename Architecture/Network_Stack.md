@@ -1,7 +1,7 @@
 # Network Stack — ImplusOS
 
-*Last reviewed: 2026-08-29 (post phase P5 of `Docs/Others/TODO_OS_Refactor.md`;
-re-verified against `Kernel/Network/` and `Kernel/Drivers/Module/NetworkBuiltinDrivers.c`).*
+*Last reviewed: 2026-12-05 (DHCP moved to userland, §6; earlier: post phase P5
+of `Docs/Others/TODO_OS_Refactor.md`).*
 
 ## 1. Layers and where they live
 
@@ -13,9 +13,12 @@ Kernel/Network/
 ├── icmp/ICMP.c            -- depends on IPv4
 ├── udp/UDP.c               -- depends on IPv4
 ├── tcp/TCP.c               -- depends on IPv4
-├── dhcp/DHCP.c             -- depends on IPv4 + UDP
-└── network_main.c          -- boot-time init order + per-tick polling
+└── network_main.c          -- boot-time init order, per-tick polling, link generation
 ```
+
+Address configuration is not in the kernel: the stack starts on the static
+`OS_CONFIG_NET_IPV4_*` address, and the DHCP client is the userland service
+`com.ImplusOS.dhcpclient` (§6).
 
 `network_stack_init()` (`Kernel/Network/network_main.c`) brings these up in
 strict dependency order:
@@ -27,12 +30,11 @@ ipv4_init(local_ip, netmask, gateway);
 udp_init();
 tcp_init();
 icmp_init();
-dhcp_init();
 ```
 
 This call order — and every cross-layer call inside `Kernel/Network` itself
-(e.g. `ARP.c` calling `ethernet_send()`, `DHCP.c` calling `ipv4_send()`/
-`udp_send()`) — is **unchanged by this refactor** and remains ordinary,
+(e.g. `ARP.c` calling `ethernet_send()`, `UDP.c` calling `ipv4_send()`)
+— is **unchanged by this refactor** and remains ordinary,
 direct C function calls. See §3 for why.
 
 ## 2. DeviceRegistry visibility: `NetworkBuiltinDrivers.c`
@@ -72,8 +74,8 @@ static const ethernet_builtin_driver_t g_ethernet_driver = {
 ```
 
 ...one such struct per layer (`arp_builtin_driver_t`, `ipv4_builtin_driver_t`,
-`icmp_builtin_driver_t`, `udp_builtin_driver_t`, `tcp_builtin_driver_t`,
-`dhcp_builtin_driver_t`), each with `deps[]` recording that layer's *actual*
+`icmp_builtin_driver_t`, `udp_builtin_driver_t`, `tcp_builtin_driver_t`),
+each with `deps[]` recording that layer's *actual*
 dependencies as found in `Kernel/Network`'s real `#include` graph:
 
 | Driver name | `deps[]` |
@@ -84,7 +86,6 @@ dependencies as found in `Kernel/Network`'s real `#include` graph:
 | `ICMP_Driver` | `IPv4_Driver` |
 | `UDP_Driver` | `IPv4_Driver` |
 | `TCP_Driver` | `IPv4_Driver` |
-| `DHCP_Driver` | `IPv4_Driver`, `UDP_Driver` |
 
 `network_builtin_drivers_register()` is called from `kernel_main.c` right
 after `network_stack_init()`, registry-visibility only — it never calls any
@@ -98,8 +99,8 @@ vtable handed to its `driver_module_init()` — see `Docs/Architecture/
 Driver_Module_Guide.md`. Every one of `Kernel/Network`'s ~3200 lines currently
 reaches its dependencies as ordinary extern C function calls compiled
 directly into the kernel binary (`ARP.c` calls `ethernet_send()`, `ipv4.c`
-calls `ethernet_send()` *and* `arp_resolve()`, `DHCP.c` calls `ipv4_send()`
-*and* `udp_send()`, and so on). Converting even the lowest layer
+calls `ethernet_send()` *and* `arp_resolve()`, `UDP.c` calls `ipv4_send()`,
+and so on). Converting even the lowest layer
 (`Ethernet`) into a real separate module would require:
 
 1. Ethernet.c itself becoming `-fPIC`, redirecting every kernel-resident call
@@ -144,19 +145,15 @@ void network_stack_on_timer_tick(void) {
         tcp_process_timer();                /* retransmit / keepalive timers */
     }
 
-    if (nic_ready && !g_dhcp_nic_was_ready) {
-        dhcp_init();
-        dhcp_discover();                    /* fresh link: get a new lease */
-    }
-    if (nic_ready && dhcp_get_assigned_ip() == 0u) {
-        /* no lease yet: retry DISCOVER every ~2s (DHCP_RETRY_INTERVAL_TICKS) */
+    if (link_up && !g_link_was_up) {
+        g_link_generation++;                /* fresh link: the DHCP client restarts */
     }
 }
 ```
 
-DHCP is driven centrally from here rather than by any specific NIC driver,
-so it works uniformly whether the active NIC is a wired VirtIO-Net device or
-a Wi-Fi association completing.
+The link generation counts link-up transitions of the active NIC, whether it
+is a wired VirtIO-Net device or a Wi-Fi association completing; the DHCP
+client watches it (§6).
 
 ## 5. Sockets: who may use one
 
@@ -203,3 +200,33 @@ native UDP syscalls create.
 - A TCP socket gets one from `connect()`, which picks it under the TCP
   table's lock, or from `listen()`.
 - `listen()` on a socket that was never bound picks a port as well.
+
+## 6. Address configuration: `com.ImplusOS.dhcpclient`
+
+DHCP (RFC 2131) is a userland service, `Userland/Application/com.ImplusOS.dhcpclient`,
+which init (`Userland/Source/Userland.c`) starts first. The kernel offers it
+generic primitives only:
+
+| Syscall | What |
+|---|---|
+| `SYSCALL_NET_GET_LINK` (282) | link up/down, the link generation, the MAC address, the current IPv4 configuration (`network_link_info_t`, `Network/network_main.h`) |
+| `SYSCALL_NET_SET_IPV4` (283) | set address, netmask, gateway (`ipv4_set_address()`) |
+| `SYSCALL_UDP_SEND_FROM` (284) | a UDP send whose source is the configured address or 0.0.0.0; the IPv4 layer takes 0.0.0.0 only towards 255.255.255.255 |
+
+plus the ordinary `SYSCALL_UDP_BIND`/`UDP_RECV` on port 68. The client restarts
+with a DISCOVER whenever the link generation moves, retries every 2 s until a
+server answers, asks for netmask, router, DNS, domain, broadcast, lease and
+renewal times (option 55 -- macOS's bootpd sends nothing it is not asked for),
+renews at T1 by a unicast REQUEST, and starts over when the lease expires.
+On an ACK it applies the lease and writes:
+
+- `/etc/resolv.conf` -- `nameserver` (DHCP's, else the router), what glibc
+  and I_libc's resolver (`libc/I_libc/Source/src/resolv.c`) read;
+- `/etc/hosts` -- `implusos` on the leased address;
+- `/run/dhcp/lease` -- `address=`, `netmask=`, `gateway=`, `dns=`, `server=`,
+  `lease=` (`net_get_dhcp_dns_server()` in `Userland/Source/Syscalls.c` reads it).
+
+`/etc` is a tmpfs overlay over the boot medium's (`VFS_and_FileSystems.md`),
+so these replace `Userland/RootFS/etc/{hosts,resolv.conf}` -- the defaults
+for QEMU user networking -- without the medium being writable. The serial
+log line is `[DHCP] lease a.b.c.d mask ... gw ... dns ... server ...`.

@@ -37,7 +37,7 @@ slots, only 20 used today):
 | 9 | `driver_module_critical` | Calls each loaded module's critical-path init under IRQs disabled | `driver_module_init_critical()` |
 | 10 | `input_init` | PS/2 and USB HID input drivers | `input_manager_init()` |
 | 11 | `disk_io_init` | Block device probing (AHCI/NVMe/VirtIO-Blk/USB Mass Storage) | `disk_io_init()` |
-| 12 | `fs_init` | VFS mount table: FAT32, exFAT, ISO9660, DevFS, TmpFS, ProcFS, EtcFS | `all_fs_initialize()` |
+| 12 | `fs_init` | VFS mount table: UDF, ISO9660, FAT32, exFAT, SysFS, DevFS, TmpFS (incl. the `/etc` overlay), ProcFS | `all_fs_initialize()` |
 | 13 | `display_init` | Framebuffer/GPU driver selection | `driver_manager_display_init()` |
 | 14 | `process_manager` | Process table, scheduler | (process manager init) |
 | 15 | `kernel_services` | Remaining kernel-internal services | |

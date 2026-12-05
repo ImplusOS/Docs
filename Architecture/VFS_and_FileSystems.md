@@ -44,7 +44,7 @@ typedef enum {
     VFS_MEDIA_KIND_UNKNOWN = 0,
     VFS_MEDIA_KIND_OPTICAL,   /* read-only optical media (ISO9660) */
     VFS_MEDIA_KIND_DISK,      /* writable fixed/removable disk (FAT32, exFAT) */
-    VFS_MEDIA_KIND_PSEUDO,    /* DevFS/TmpFS/ProcFS/EtcFS */
+    VFS_MEDIA_KIND_PSEUDO,    /* DevFS/TmpFS/ProcFS/SysFS */
 } vfs_media_kind_t;
 
 typedef struct vfs_driver {
@@ -95,9 +95,10 @@ if (fat_ok)   vfs_mount("", fat32_vfs_get_driver());
 if (exfat_ok) vfs_mount("", exfat_vfs_get_driver());
 if (iso_ok)   vfs_mount("", iso9660_vfs_get_driver());
 
-/* Optical media wins when present (LiveCD/installer boot); otherwise the
+/* Optical media wins when present (an ISO9660/UDF disc); otherwise the
  * first mounted VFS_MEDIA_KIND_DISK driver (FAT32, since it's mounted
- * first above) is the default. */
+ * first above) is the default -- which is how the LiveCD and the install
+ * media boot, both being FAT32 disk images (§11). */
 if (iso_ok) {
     vfs_set_default_fs_by_kind(VFS_MEDIA_KIND_OPTICAL);
 } else if (fat_ok || exfat_ok) {
@@ -124,6 +125,21 @@ which every one of those five functions calls, then just loops over the
 returned candidate list trying each driver in order until one succeeds. This
 also means a future filesystem operation only has to be written once against
 `vfs_resolve_candidates()`, not copy-pasted a sixth time.
+
+The prefix-mounted driver is tried first but is not the only candidate: the
+default filesystem and the catch-alls follow, so a pseudo filesystem mounted
+at a prefix cannot hide the boot medium's files under that prefix.
+
+**Overlay mounts.** `vfs_mount_overlay(prefix, driver)` mounts a writable
+layer over what the medium already has there. `/etc` is one: tmpfs
+(`VFS_Pseudo.c`) over `Userland/RootFS/etc` and the Linux runtime's `/etc` on
+the medium. Lookups fall through as for any prefix mount; files created at
+run time (the DHCP client's `resolv.conf`, `hosts`) land in tmpfs and shadow
+the medium's copies; and `vfs_opendir()` of a directory both layers have
+lists it through every layer, top to bottom (`VFS_DIR_LAYERS_MAX` 4), skipping
+a name an upper layer already gave (asked with its `get_mode`). The kernel
+generates no `/etc` file -- EtcFS, which synthesised `hosts` and `resolv.conf`
+from the static address and the kernel DHCP client, is gone.
 
 ## 5. The Client/Server split is gone — writing a new filesystem driver
 
@@ -245,9 +261,10 @@ rationale). Key structural differences from FAT32:
 | Mounted filesystems | `VFS.c`'s `g_vfs_drivers[16]` | 16 | `vfs_mount()` returns `false` and logs via `debug_printf` |
 | Open directory handles | `VFS.c`'s `g_vfs_directory_handles[32]` | 32 | `vfs_opendir()` returns `-1` (closes the underlying driver handle first) |
 
-As of this refactor, 4 filesystems (FAT32, exFAT, ISO9660, plus whichever
-pseudo-filesystems are mounted: DevFS, TmpFS, ProcFS, EtcFS) use 7–8 of the 16
-mount slots at boot, leaving headroom for a POSIX-style runtime `mount(2)`.
+As of 2026-12, the filesystem modules that load (one catch-all mount each:
+UDF, ISO9660, FAT32, exFAT when built) and the pseudo-filesystem mounts (SysFS
+`/sys`, DevFS `/dev`, tmpfs at `/dev/shm`, `/tmp`, `/run`, `/var` and `/etc`,
+ProcFS `/proc`) use 11–12 of the 16 mount slots at boot, leaving headroom for a POSIX-style runtime `mount(2)`.
 
 ## 8. File timestamps
 
@@ -278,11 +295,10 @@ pipes, memfds), and it never moves.
 
 | Filesystem | Where the times come from |
 |---|---|
-| tmpfs (`/tmp`, `/run`, `/var`, `/dev/shm`) | kept per slot, as Linux's tmpfs keeps them on an inode: creating a node sets all four; a write or truncate sets mtime+ctime; chmod and unlinking an open file set ctime; adding or removing a name sets the directory's mtime+ctime; the first read after a change sets atime (relatime). The four mount roots keep theirs in a small table. A directory that exists only because something was created under it has no times (boot time) until `utimensat()` records it. |
-| UDF (the LiveCD) | the File Entry's access / modification / attribute times; an Extended File Entry adds the creation time |
-| ISO9660 (fallback for the LiveCD) | the directory record's recording date, for all three; the root's comes from the PVD |
+| tmpfs (`/tmp`, `/run`, `/var`, `/dev/shm`, the `/etc` overlay) | kept per slot, as Linux's tmpfs keeps them on an inode: creating a node sets all four; a write or truncate sets mtime+ctime; chmod and unlinking an open file set ctime; adding or removing a name sets the directory's mtime+ctime; the first read after a change sets atime (relatime). The four mount roots keep theirs in a small table. A directory that exists only because something was created under it has no times (boot time) until `utimensat()` records it. |
+| UDF (optical discs) | the File Entry's access / modification / attribute times; an Extended File Entry adds the creation time |
+| ISO9660 (optical discs) | the directory record's recording date, for all three; the root's comes from the PVD |
 | FAT32 | the directory entry: write time (mtime = ctime), access date, creation time. The driver stamps them on create, on every content change (at most one extra entry write per 2 s FAT step per open file), and on the parent directory's entry when a name is added or removed. Stored as UTC. Needs `driver_api_timer_t.realtime_ns` (driver API 2.4). |
-| EtcFS | boot time; `resolv.conf`'s mtime is the moment the nameserver it names last changed, which is how glibc's resolver notices a new DHCP lease |
 
 `set_times` is implemented by tmpfs and FAT32. `utimensat(2)` (and futimens,
 and the i386 `utime`/`utimes`/`futimesat` the front end forwards to it)
@@ -302,7 +318,7 @@ the stored permission bits, a symlink's target and, with
 (`vfs_dir_is_writable()`). It asks `vfs_get_times()` by path and never has a
 filesystem look the node up as a file, so unlike the native `file_stat()` --
 and the Linux `stat()`, see the note below -- it allocates nothing on UDF,
-ISO9660, FAT32 or EtcFS. The file manager calls it once per directory entry.
+ISO9660 or FAT32. The file manager calls it once per directory entry.
 
 The native `file_dirent_t` (`file_readdir()`) is the kernel's
 `vfs_dirent_t` byte for byte: `name[256]`, `is_dir`, `size`. It used to be a
@@ -313,7 +329,7 @@ that tested `attributes & 0x10` for "directory" -- the libc's `readdir()`
 Known leak, not fixed: the Linux `stat()` path (`linux_fill_stat_for_path()`)
 and the native `file_stat()` call `vfs_find_file()` and never close what it
 returns. On the filesystem modules the bridge allocates an `fs_open_t` plus a
-handle per lookup (about 3 KiB for UDF; EtcFS 4 KiB). Closing it blindly is
+handle per lookup (about 3 KiB for UDF). Closing it blindly is
 not a fix: tmpfs `close_file` decrements an open count that a lookup never
 incremented.
 
@@ -379,3 +395,80 @@ compares after every step. The operations include writes across chunk
 boundaries and past the end, truncates, last closes, `MAP_SHARED` moves and
 an allocation that fails part-way. It finally checks that no page run is
 still allocated after every file is unlinked.
+
+## 11. The boot medium is FAT32
+
+The LiveCD and the install media (`make image_livecd` / `make image`) are
+GPT disk images, `Image/ImplusOS-$(ARCH)-{LiveCD,InstallMedia}.img`, with one
+FAT32 EFI System Partition at LBA 2048 that holds the whole tree: the UEFI
+loader in `EFI/BOOT/`, the kernel, the drivers, the userland and the Linux
+runtime. `Tools/fat_image.py build` makes them with mtools (`mformat`, then
+one `mcopy` of the staged tree, so every file is one contiguous run) and
+`Tools/fat_image.py verify` (`make verify_image`) checks the GPT, the FAT,
+every directory and every cluster chain. They replaced ISO9660 + UDF
+bridge ISOs; there is no El Torito catalog and no BIOS boot code, so the
+images boot through UEFI only. The ISO9660 and UDF drivers stay, for discs.
+
+The firmware finds the loader through its own FAT driver, the boot manager
+reads the kernel and modules through `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` and
+passes the ESP's start in `BOOT_INFO.PartitionStartLBA`, and the kernel
+mounts the same partition with the FAT32 module as the writable root (the
+DISK branch of the default-root choice, as on an installed disk). What
+follows from the root being FAT32 instead of read-only optical media:
+
+- **Names keep their case.** VFAT stores a valid 8.3 name whose base and
+  extension are each all lower case (`bin`, `libglx.so`) as a bare short
+  entry and records the case in the NT flags (entry byte 12: 0x08 base,
+  0x10 extension); mtools does so for every such name. The driver applies
+  the flags when it reads a name and sets them when it creates one; a name
+  with mixed case in either part (`Makefile`, `ReadMe.TXT`) gets long-name
+  slots. Lookups stay case-insensitive. (Directory listings of long names
+  used to come back empty: `_fat32_readdir()` cleared the assembled long
+  name before copying it out.) Long names are read as ASCII, so the image
+  tool refuses non-ASCII names rather than writing names the kernel would
+  garble.
+- **Reads cost O(1) FAT lookups.** `fat32_read_at()` used to walk the
+  cluster chain from the first cluster on every call. A `FAT32_FILE` now
+  remembers the contiguous prefix of its chain (`run_clusters`) and where
+  the last read ended (`hint_index`/`hint_cluster`); a FAT sector read to
+  confirm one link confirms every following link it covers. All of it is
+  dropped when the driver's chain generation moves, which happens when a
+  link in an existing chain changes or a cluster is freed.
+- **Mapped file pages are still shared between processes.** FileMap's page
+  cache (§ "Shared page cache" in `Core/memory/FileMap.c`, arm64) used to
+  take only OPTICAL files, because those cannot change. It takes DISK files
+  too: the VFS reports every write, truncate, creat over an existing file,
+  unlink and rename (`vfs_set_content_watch()`), and FileMap drops that
+  file's cached pages and moves its generation, so a fault that read the
+  old bytes does not enter them. Without this, an `unlink` and a new file
+  given the same directory entry (FAT32's file id) would have been served
+  the old file's pages.
+- **The kernel log goes to `/Kernel.log` on the medium.** It is written
+  from the in-RAM ring a chunk at a time, by one CPU at a time, when a line
+  ends or 4 KiB are pending -- not one disk write per character -- and at
+  `OS_CONFIG_LOG_FILE_MAX_BYTES` it moves to `/Kernel.log.old`. Under QEMU
+  the image file is written; `QEMU_BOOT_SNAPSHOT=1` keeps it unchanged.
+- **`mkdir` of an existing directory fails with EEXIST.** It used to be
+  EIO, which a read-only root never exposed; Chromium's crashpad, creating
+  `Crash Reports/new` in a writable profile, gave up on it and aborted the
+  browser. A missing parent is ENOENT.
+- **Browser profiles stay in `/tmp`.** Chromium's and Electron's profile
+  lock (`SingletonLock`/`SingletonSocket`/`SingletonCookie`) is three
+  symlinks, which FAT32 cannot hold, and the browser exits ("Failed to
+  create a ProcessSingleton") when it cannot make them. The Chromium and
+  Discord launchers ask `file_get_info(dir, &info, FILE_INFO_WANT_LINKS)`
+  (`vfs_dir_takes_symlinks()`; only tmpfs says yes) and put the profile in
+  `/home/implus` only on a root that can hold it, so on the FAT32 boot disk
+  it is per-boot, as it was on the ISO. Keeping it would take symlink
+  emulation in the FAT32 driver.
+- `/var`, `/tmp`, `/run` and the `/etc` overlay stay tmpfs: per-boot state
+  does not belong on the medium, and FAT has no symlinks or modes.
+
+`Drivers/FileSystem/FAT32/Tests/run.sh` builds an image with
+`Tools/fat_image.py` from a fixture tree and runs the real `FAT32_Main.c`
+against it on the host. It checks listed name case and lookups, reads at
+every kind of offset against the fixture, and the number of FAT reads a
+sequential read takes. It also checks the case of names the driver creates,
+reads of fragmented and truncated-then-regrown files through a handle with
+stale positions, and finally `fsck.fat -n` on the image after the driver's
+writes.

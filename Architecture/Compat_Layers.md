@@ -295,8 +295,10 @@ programs run by the translator, section 7, live in it too):
     heaps and stacks;
   - the part of QEMU `virt`'s 32-bit PCIe MMIO aperture
     `[0x10000000, 0x3eff0000)` that no BAR can reach
-    (`g_paging_win_hole_base`/`_limit`, set by `arm64_win_hole_setup()` in
-    `kernel_main.c` after the PCI scan; it reads the BAR registers and
+    (`g_paging_win_hole_base`/`_limit`, set by
+    `arm64_user_windows_after_pci()` in `Arch/arm64/mmu/UserWindows.c`
+    -- `arch_ops_t.user_windows_after_pci`, called by `kernel_main.c`
+    after the PCI scan; it reads the BAR registers and
     bounds each BAR by its alignment instead of sizing it). Under EDK2 the
     32-bit BARs sit at the bottom, so this is
     `[0x11000000, 0x3eff0000)`, about 736 MiB with no RAM behind it. Before

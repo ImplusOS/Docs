@@ -327,7 +327,8 @@ rather than an X server.
 - ファイル, a file manager in the shape of Windows 11's File Explorer, drawn
   immediate-mode on one UI.h canvas like the task manager: navigation pane
   (ホーム = the Linux programs' `$HOME`, i.e. `/home/implus` when the system
-  disk is writable and `/tmp` on the live media; ダウンロード; Wine (C:) =
+  disk can hold a browser profile -- writable and with symlinks, which the
+  FAT32 boot disk has none of -- and `/tmp` otherwise; ダウンロード; Wine (C:) =
   `/tmp/wine/drive_c`; PC; `/Userland`; `/usr/bin`), breadcrumb address bar
   (Ctrl+L to type a path), per-folder search filter, details view with
   sortable columns (名前 / 更新日時 / 種類 / サイズ, folders first, natural
