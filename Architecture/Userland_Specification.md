@@ -142,8 +142,8 @@ Userland/Application/
 ├── com.ImplusOS.windowmanager/   compositing window manager
 │   ├── Makefile
 │   ├── Core/  Compositor/  SceneGraph/  Decoration/  Animation/
-│   ├── Input/  IPC/  Font/  Theme/  UI/  Linux/  Tests/
-│   └── Resource/{Background.png, Fonts/, Icons/, Themes/,
+│   ├── Input/  IPC/  Font/  Theme/  UI/  Linux/  Tests/  Tools/
+│   └── Resource/{Background.png, Spatial/, Fonts/, Icons/, Themes/,
 │                 Applications/*.desktop, Apps/{apps.list, desktop.icons}}
 ├── com.ImplusOS.linuxapp/        generic X11 host for a foreign Linux program
 ├── com.ImplusOS.sysnotif/        notification daemon
@@ -174,7 +174,53 @@ Each application `Makefile` is `include ../../AppCommon.mk`
   taskbar and a Start menu.
 - Manages window stacking and focus; forwards keyboard/mouse events to the
   focused window over IPC.
-- Renders via direct framebuffer access.
+- Renders via direct framebuffer access, or composites on the host GPU
+  through virgl (`Compositor/WM_Gpu.c`) when the display has 3D.
+
+#### Spatial wallpaper (`Compositor/WM_Spatial*.c`, `Tools/spatial_wallpaper.py`)
+
+The desktop's take on iOS 26's spatial scenes: the wallpaper is cut into a
+few depth layers that slide against each other as the pointer moves (the
+pointer stands in for the phone's gyroscope, as the viewer's eye). Layers
+nearer than the focus depth move against the pointer, farther ones with it;
+the motion eases after the pointer (160 ms time constant) and comes to rest
+on whole pixels, where the stacked layers are exactly the flat picture.
+
+- **Layers are made on the host, at build time**, not in the guest:
+  `Tools/spatial_wallpaper.py Resource/Background.png --out Resource/Spatial`
+  estimates depth with Depth Anything V2 Small (onnxruntime; the model is
+  downloaded once to `~/.cache/ImplusOS/`), splits it at the valleys of the
+  depth histogram, snaps the masks to the picture's edges (guided filter),
+  fills what each layer uncovers when it moves (local normalized
+  convolution plus matching grain) and un-mixes the edge pixels so the
+  layers at rest give the input back exactly. `--preview DIR` writes tilted
+  frames and an orbit GIF. Needs `numpy pillow onnxruntime`.
+- **`Resource/Spatial/scene.conf`** lists the layers (PNG, depth 0 = far ..
+  1 = near, offset in the picture), the focus depth, the motion strength
+  (fraction of the screen) and the source picture's size in bytes. Format:
+  `Compositor/WM_SpatialScene.h`. The window manager uses the scene only if
+  `Background.png` still has that size -- a scene cut from another
+  wallpaper would show the other picture -- so regenerate the scene with
+  the wallpaper. `/var/System/wm-spatial-off` keeps the wallpaper flat.
+- **Fitting**: the picture is cover-fitted to the screen plus an overscan
+  margin as wide as the farthest layer travels, so no edge ever comes into
+  view; each layer is resampled once per screen size (premultiplied,
+  bilinear) into a "plane".
+- **GPU compositor**: one textured quad per plane at fractional offsets,
+  then the desktop icons (the background texture holds only those). Moving
+  costs no CPU raster; the frame is presented whole while the layers move.
+- **CPU compositor**: the planes are re-stacked into the background buffer
+  at whole-pixel offsets, and only the screen outside the largest opaque
+  window is repainted (a maximized window leaves its margin). With the
+  work area fully covered nothing is redrawn. If those frames average over
+  45 ms, the layers go back to rest for the session (logged as
+  `[WM spatial] the CPU compositor cannot keep up`). Measured at 1280x800:
+  ~16 ms per frame on arm64 HVF, 20-30 ms on x86_64 TCG.
+- The layers load in the idle-time work after start-up (one PNG per step);
+  until then the flat wallpaper is drawn at the scene's zoom, so nothing
+  jumps when they take over. Serial: `[WM spatial] on: N layers`.
+- Host test: `Tests/WM_SpatialTest.c` (manifest, geometry, rest = picture,
+  and the shipped scene against the shipped wallpaper).
 
 #### Theme (`Userland/API/Source/Theme.[ch]`, `Theme/WM_Theme.c`)
 

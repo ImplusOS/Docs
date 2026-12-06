@@ -472,3 +472,134 @@ sequential read takes. It also checks the case of names the driver creates,
 reads of fragmented and truncated-then-regrown files through a handle with
 stale positions, and finally `fsck.fat -n` on the image after the driver's
 writes.
+
+## 12. ext2/3/4 volumes under `/mnt`
+
+`Drivers/FileSystem/ExtFS` (`ExtFS_Driver.ELF`, preloaded like every module
+under `Kernel/Driver/`) reads and writes ext2, ext3 and ext4 volumes on any
+disk. It is a filesystem module like FAT32 (`fs_module_ops_t`), with one
+difference: it sets `mount_prefix = "/mnt"`, so the bridge mounts it at
+`/mnt` instead of the catch-all root, and it has no `probe_media`, so the
+block layer never takes an ext volume for the boot medium. (The images
+stage an empty `/mnt` directory so that `/` lists it.)
+
+**Finding volumes.** The first path under `/mnt` makes the driver scan every
+disk the kernel knows (`disk_get_info()` numbering, through the driver API
+2.7 `disk` table: `disk_read_on()` / `disk_write_on()`, which go through the
+block cache and the disk lock exactly as the boot disk's I/O does). Each
+disk is tried whole, then through its partition table: GPT (behind a
+protective MBR), or MBR primaries plus the logical partitions of an
+extended partition (numbered from 5, as Linux does). Table LBAs are scaled
+by the disk's logical sector size, so 4Kn disks work. A volume appears as
+`/mnt/<label>` (characters other than letters, digits and `-_.` become `_`),
+or `/mnt/disk<D>p<P>` (`disk<D>` for a whole-disk volume) when the label is
+empty, unusable or already taken; at most 8 volumes. Listing `/mnt` lists
+them. The scan runs once: the kernel's own disk list is fixed after its
+first scan, so a disk attached later is not seen until the next boot.
+The serial log has one line per volume and a summary:
+
+```
+[extfs] data: ext4, 262144 blocks of 1024 bytes, read-write, at /mnt/data
+[extfs] 2 disk(s) scanned, 2 ext2/3/4 volume(s) under /mnt
+```
+
+**What is read.** Block sizes 1–64 KiB; 128-byte and larger inodes; block
+maps (direct, single, double, triple indirect) and extent trees of any
+depth (unwritten extents read as zeros); hashed directories (`dir_index`,
+2 or 3 levels with `large_dir`, legacy / half-MD4 / TEA hashes, signed and
+unsigned) with a linear fallback when an index is damaged; inline data
+(`inline_data`, files and directories); `64bit`, `flex_bg`, `meta_bg`,
+`uninit_bg`/`gdt_csum`, `huge_file`, timestamps with nanoseconds and the
+extra epoch bits (to 2446); fast and slow symlinks. With `metadata_csum`
+every superblock, group descriptor, inode, extent block, directory block
+and bitmap checksum is verified (crc32c, `metadata_csum_seed` honoured).
+A group whose bitmap fails its checksum is neither allocated from nor
+freed into -- its blocks stay allocated, for e2fsck to give back -- rather
+than have a fresh checksum written over the damage.
+
+**Mount-time recovery.** A volume whose journal needs recovery (`RECOVER`)
+has the JBD2 log replayed before anything else is read: descriptor, revoke
+and commit blocks; v1/v2/v3 tags, 32- or 64-bit block numbers; escaped
+blocks; uncommitted transactions are ignored, revoked blocks are not
+written back. Then the orphan list (`s_last_orphan`, chained through
+`i_dtime`) is processed: files that were unlinked while open when the
+machine went down are freed or truncated.
+
+**What is written.** Creating, writing (sparse writes leave holes),
+truncating, unlinking files; mkdir and rmdir; rename with Linux semantics
+(over an existing file or empty directory, across directories, `..`
+fixed up, EINVAL for a directory into itself); symlinks; chmod; utimensat.
+New files get extents on extent volumes and block maps on ext2/3; growing
+directories are converted to hashed ones and their index blocks split as
+Linux does. Allocation keeps each file's blocks together (goal = the block
+after its last one) and keeps every count, bitmap, checksum and flag that
+`e2fsck -f` checks. A file unlinked while it is open (`open()` → `open`
+hook) stays readable and writable until the last close; it is on the
+orphan list meanwhile, so a crash frees it at the next mount. New nodes
+take their owner from the directory they are made in (the VFS has no
+`chown`); xattr blocks (ACLs, SELinux labels) are kept, and released with
+the inode.
+
+What it does not do: new writes are not journaled (a journal is replayed
+but never written), so the first write clears the superblock's clean flag
+and `sync(2)` / `syncfs(2)` / shutdown / reboot (`vfs_sync()`) sets it
+again -- a volume left dirty by a crash is consistent up to the operation
+in flight, and `e2fsck` will say what that left. `fsync(2)` writes nothing
+extra: writes already go straight to the disk.
+
+**Read-only cases.** The volume mounts read-only when the disk is
+read-only, when it has incompatible features the driver reads but does not
+write (encryption, casefold, `ea_inode`, MMP, ...), read-only-compatible
+features it does not maintain (`bigalloc`, `quota`, `project`, `verity`,
+`shared_blocks`, ...), the superblock's error flag is set, or the
+superblock checksum does not match -- each with a log line saying why. An
+incompatible feature the driver does not know at all (compression,
+`dirdata`, a journal on a separate device) means it does not mount. Single
+inodes refuse writes when they are inline, encrypted, verity, compressed,
+immutable, `EA_INODE`, casefolded or flagged `HUGE_FILE`.
+
+**VFS limits that show through.** Offsets and sizes in `vfs_read_at` /
+`vfs_write_at` are 32-bit, so files are reachable up to 4 GiB (a larger file
+reports 4 GiB - 1). There are no hard links (`link(2)` has no VFS hook; existing
+ones read fine and unlinking keeps the count right), no `chown`, no
+extended attributes and no `statfs`.
+
+**Kernel pieces added for it.** Driver API 2.7 (`driver_api_disk_t`:
+`count`, `info`, `read`, `write` for any disk, in 512-byte units);
+`fs_module_ops_t` gained `mount_prefix`, `open`, `symlink`, `readlink`,
+`set_mode`, `get_mode`, `rename`, `creat_excl` and `sync` (the bridge fills
+the matching `vfs_driver_t` hooks only when a module has them, so the VFS
+still knows which filesystems take symlinks); `vfs_driver_t::sync` and
+`vfs_sync()`; `vfs_set_default_fs_by_kind()` only picks catch-all mounts,
+so a prefix-mounted disk filesystem never becomes the root; `/mnt` is one
+of the Linux layer's symlink roots (`linux_path_may_hold_links()`), so
+Linux programs follow links on ext volumes.
+
+**Trying it in QEMU.** `make run_uefi_disk QEMU_DATA_DISK=data.img` attaches
+a raw disk image beside the boot image (NVMe on arm64, where the virtio-blk
+module drives only the boot disk; the second AHCI port on x86_64). Any of
+
+```
+mke2fs -t ext4 -L data data.img 1G           # or -t ext2 / ext3, or a
+                                              # partitioned disk image
+```
+
+shows up as `/mnt/data`.
+
+**Host tests.** `Drivers/FileSystem/ExtFS/Tests/run.sh` (needs e2fsprogs)
+compiles the driver with the kernel's warning flags and ASan/UBSan against
+image files, makes volumes with `mke2fs -d` from a fixture tree -- ext2,
+ext3 and ext4; 1, 2 and 4 KiB blocks; every hash; with and without
+`metadata_csum`, `64bit`, `flex_bg`, `meta_bg`, `inline_data`, 128-byte
+inodes; whole disks, GPT on a 4Kn disk, MBR with logical partitions -- and
+checks each one by comparing the driver's view with the fixture, running a
+write workout (sizes around block boundaries, holes, triple-indirect
+blocks, fragmented files, a directory big enough for a two-level index,
+renames, symlinks, unlink while open, times past 2038) and then requiring
+`e2fsck -fn` to be clean and debugfs' `rdump` of the result to match what
+the driver reads. It replays journals written by debugfs (committed,
+revoked and uncommitted transactions) and compares the result with
+e2fsck's own replay, "crashes" with an open unlinked file and checks the
+next mount frees it, fills a volume to ENOSPC, mounts bigalloc and
+read-only disks read-only, and leaves a group whose bitmap checksum is
+wrong untouched while still deleting a file stored in it.
