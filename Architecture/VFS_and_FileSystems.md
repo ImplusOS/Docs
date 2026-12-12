@@ -351,8 +351,8 @@ answers for an open file (`file`, which `fstat()` has) or a path; `-1` means
 
 | Asked through | Stored mode | Default when none is stored |
 |---|---|---|
-| `stat()` of a file | `vfs_get_mode(path)` | 0644 |
-| `fstat()` of a file | `vfs_get_file_mode(&vf)` | 0644 when the descriptor or the filesystem can write, else 0444 |
+| `stat()` of a file | `vfs_get_mode(path)` | 0755 on disks and discs (FAT32, exFAT, ISO9660, UDF), 0644 elsewhere |
+| `fstat()` of a file | `vfs_get_file_mode(&vf)` | the same, without the write bits when neither the descriptor nor the filesystem can write |
 | `stat()` / `fstat()` of a directory | `vfs_get_mode(path)` | 0755 |
 
 `fstat()` used to take a file's mode from how the **descriptor** was opened
@@ -362,6 +362,11 @@ wineserver opens a file read-only to delete it (`FILE_DELETE_ON_CLOSE`),
 write bit is set. The resulting `ERROR_ACCESS_DENIED` is what NSIS
 installers report as "Can't initialize plug-ins directory": their `$PLUGINSDIR`
 is a `GetTempFileName()` file, deleted and then recreated as a directory.
+
+Everything on FAT32 being executable is what Linux's vfat does too. The
+users' folders are there, and a `chmod()` there changes nothing, so a program
+that installs another one and looks for its x bit -- Discord's launcher --
+would not start it.
 
 No umask is applied: `umask()` reports 022 and stores nothing, so a node
 gets exactly the mode its creator asked for.
@@ -434,6 +439,55 @@ follows from the root being FAT32 instead of read-only optical media:
   confirm one link confirms every following link it covers. All of it is
   dropped when the driver's chain generation moves, which happens when a
   link in an existing chain changes or a cluster is freed.
+- **Writes go down in large pieces.** Writing to the disk ran at under
+  2 MB/s, and a Wine prefix (several hundred MiB of DLLs) took over ten
+  minutes to create. Two things multiplied the disk writes. The Linux
+  compat layer's `write()` copied the data in through a 512-byte stack
+  chunk and called `syscall_file_write()` once per chunk; `pwrite`,
+  `writev` and the native write did the same with 4 KiB. On FAT32 each
+  512-byte piece is a read-modify-write of a whole 4 KiB cluster. The data
+  is now copied into a pool of 64 KiB bounce buffers
+  (`syscall_io_bounce_get()`, `Core/syscall/Syscall_File.c`), falling back
+  to the stack chunk only when all 16 are in use. The copy still happens
+  before any filesystem or block lock is taken, so a fault on the user
+  buffer cannot come back into the filesystem through a file-backed mapping
+  while those locks are held. The driver also grew a file one cluster at a
+  time: mark it EOC in each FAT, zero it, store FSInfo, link the old last
+  cluster in each FAT, which is six synchronous writes per 4 KiB, after a
+  walk of the whole chain to find its end.
+  `fat32_ensure_cluster_count()` now takes runs of free clusters and
+  writes each FAT sector a run touches once per FAT copy. It zeroes a run
+  in multi-cluster writes, and skips clusters the pending write covers
+  whole. It stores FSInfo once per call and finds the end of the chain
+  through the handle's position cache. A write that fails after growing
+  the file takes the growth back, so clusters that were never zeroed are
+  not left in the file. `dd` of 200 MB into `/home` under HVF went from
+  1.8 MB/s to about 150 MB/s.
+- **What a write costs does not depend on how long the file is.** Growing a
+  file left the handle's position at the new last cluster, while the write
+  starts some clusters before it, so every append of more than one cluster
+  walked the chain from the first one: 5 MB/s at 2 GiB, and falling. The
+  position now stays where the write starts, writes learn the contiguous
+  prefix (`run_clusters`) as reads do, and a chain is freed a FAT sector at a
+  time instead of four disk accesses per cluster. Filling an 8 GiB volume runs
+  at about 145 MB/s from the first file to the last byte. Reads also no
+  longer mark a handle up to date while the position the write path keeps is
+  from before another handle's truncate; such a write could go into a cluster
+  that had since been given to another file.
+- **Free space is known.** `get_space` (`fs_module_ops_t`, `vfs_driver_t`;
+  FAT32, ext and tmpfs have it) gives a volume's size and free bytes, on
+  FAT32 from FSInfo's count, which every allocation keeps current, or counted
+  from the FAT when a volume comes without one. `statfs(2)` reports it for
+  the filesystem that holds the path (it used to report free memory for
+  every path), and a write or a truncate that fails while less is free than
+  it needed is ENOSPC, not EIO. `f_type` stays tmpfs's everywhere, because
+  Wine tells Windows programs the name and some of them refuse to install on
+  FAT. The last two clusters of a volume are used now; the allocator stopped
+  short of them.
+- **How much there is.** `IMAGE_FREE_MB` (Makefile) is what the build leaves
+  free: 8 GiB on arm64, whose image has Steam (1.4 GiB of Wine prefix and
+  1.7 GiB of Steam before the first game), 4 GiB on x86_64, whose image is
+  meant to fit an 8 GB stick. The image file is sparse.
 - **Mapped file pages are still shared between processes.** FileMap's page
   cache (§ "Shared page cache" in `Core/memory/FileMap.c`, arm64) used to
   take only OPTICAL files, because those cannot change. It takes DISK files
@@ -443,6 +497,11 @@ follows from the root being FAT32 instead of read-only optical media:
   old bytes does not enter them. Without this, an `unlink` and a new file
   given the same directory entry (FAT32's file id) would have been served
   the old file's pages.
+- **Writable `MAP_SHARED` mappings share their pages too**, and are written
+  back to the file (`Core/memory/SharedFile.c`; Compat_Layers.md §6.10).
+  While a file is mapped that way its newest bytes are in those pages, so
+  `vfs_read_at()`, `vfs_write_at()` and `vfs_truncate()` go through them
+  (`vfs_mapped_files_t`); a filesystem module notices nothing of it.
 - **The kernel log goes to `/Kernel.log` on the medium.** It is written
   from the in-RAM ring a chunk at a time, by one CPU at a time, when a line
   ends or 4 KiB are pending -- not one disk write per character -- and at
@@ -452,17 +511,81 @@ follows from the root being FAT32 instead of read-only optical media:
   EIO, which a read-only root never exposed; Chromium's crashpad, creating
   `Crash Reports/new` in a writable profile, gave up on it and aborted the
   browser. A missing parent is ENOENT.
-- **Browser profiles stay in `/tmp`.** Chromium's and Electron's profile
-  lock (`SingletonLock`/`SingletonSocket`/`SingletonCookie`) is three
-  symlinks, which FAT32 cannot hold, and the browser exits ("Failed to
-  create a ProcessSingleton") when it cannot make them. The Chromium and
-  Discord launchers ask `file_get_info(dir, &info, FILE_INFO_WANT_LINKS)`
-  (`vfs_dir_takes_symlinks()`; only tmpfs says yes) and put the profile in
-  `/home/implus` only on a root that can hold it, so on the FAT32 boot disk
-  it is per-boot, as it was on the ISO. Keeping it would take symlink
-  emulation in the FAT32 driver.
+- **Symbolic links are "XSym" files.** FAT has no links, but the users'
+  folders live on this disk (`/home/<user>`, see Userland_Specification
+  §2), and what Linux programs keep there needs them: Chromium's and
+  Electron's profile lock (`SingletonLock`/`SingletonSocket`/
+  `SingletonCookie`) is three symlinks -- the browser exits ("Failed to
+  create a ProcessSingleton") without them -- and a Wine prefix's drive
+  letters (`dosdevices/c:`) are links. `fat32_symlink()` writes a link as
+  the Minshall+French format Linux's CIFS client and macOS's SMB client
+  use ("mfsymlinks"): a regular file of exactly 1067 bytes,
+  `XSym\n<length, 4 digits>\n<md5 of the target, hex>\n<target>\n`, padded
+  with spaces. `fat32_readlink()` reports a file as a link only when the
+  size, the header, the length and the MD5 all agree, so an ordinary
+  1067-byte file stays a file. The link is the file's directory entry: a
+  rename or unlink acts on the link, as POSIX wants; following it is the
+  Linux compat layer's job (it follows links under `/tmp`, `/run`, `/var`,
+  `/dev/shm`, `/mnt` and `/home`), and `lstat` sees `S_IFLNK`. Names a
+  link may have are FAT's (no `:` -- a Wine drive letter `c:` is stored
+  under its long name like any other). Because the module now has
+  `symlink`, `vfs_dir_takes_symlinks()` -- `file_get_info(...,
+  FILE_INFO_WANT_LINKS)` -- answers yes on the boot disk, and the
+  launchers keep profiles in the user's home (`session_profile_env()`,
+  `Userland/API/Source/Session.h`).
+- **rename and rmdir.** `fat32_rename()` moves a file or a directory to a
+  new name and/or directory: it writes the new entry (keeping the old
+  one's times and first cluster) before it removes the old one, replaces an
+  existing file or empty directory at the destination (EISDIR / ENOTDIR /
+  ENOTEMPTY otherwise, EINVAL for a directory moved into itself), points a
+  moved directory's `..` at its new parent, and moves every open handle of
+  the renamed entry with it (handles are kept in a list for that), so a
+  file renamed while open -- Chromium's and Discord's way of replacing
+  files -- keeps reading and writing the right entry. `unlink` removes an
+  empty directory too (rmdir). `vfs_rename()` hands a rename only to the
+  filesystem that owns both paths, so the catch-all root no longer claims a
+  move from `/home` into `/tmp`.
+- **Removed while open.** As on POSIX, a file that is unlinked, or
+  replaced by a rename, while it is still open lives on until its last
+  handle closes. Its directory entry goes at once, but its handles become
+  orphans (`FAT32_FILE.orphan`): they keep reading, writing, growing and
+  truncating the clusters, never write the old directory slot (a new file
+  may already own it), and the last one frees the chain in
+  `fat32_handle_release()`. Before this the chain was freed immediately, and
+  a browser profile -- SQLite journals, LevelDB logs, `Preferences` saved by
+  rename -- went on writing through those handles into clusters that had
+  been given to other files: cross-linked system files, truncated chains,
+  and a Chromium that crashed on the next boot. Several handles on one file
+  also stay in step now: whatever one of them writes to the entry (size,
+  first cluster) is copied to the others, so a second handle no longer
+  allocates its own chain for a file another handle has just grown from
+  empty. A chain position a handle learnt is dropped when the chain
+  generation moves, before a truncate can start from it.
+- **Identity.** FAT has no inode numbers, so a file is known by its
+  directory slot (`st_ino`, and the key under which FileMap shares a file's
+  mapped pages). Unchecked, that name moves: a rename gives an open file
+  another one, and the file that takes the old slot gets the one it had.
+  `FAT32_FILE.ident` keeps the number a file had when it was opened for as
+  long as it is open, and a file that comes to a slot whose number is still
+  in use gets a fresh one. When the last handle holding such a number
+  closes, the driver says so (`fs_module_ops_t.release_id`) and the bridge
+  reports it as changed (`vfs_note_content_changed()`), which drops pages
+  cached under it. Before this, a program that replaced a mapped DLL by
+  rename, as Steam's updater does, could be given the old file's pages.
+- **Lookups are released.** Every `find_file()` through the module bridge
+  allocates a handle, and on FAT32 that handle is on the open-handle list
+  until it is released, so a probe that never gave its lookup back would
+  keep a deleted file's clusters allocated forever. `stat`, `access`,
+  `chdir`, `rmdir`, `symlink`, `link`, the native stat syscall, exec's
+  script and existence probes and `vfs_creat_excl()` therefore end with
+  `vfs_release_lookup()` -- the driver's optional `release_lookup` hook,
+  which only the bridge and procfs (whose lookups allocate) provide.
+  `vfs_close_file()` would not do: on devfs it releases the pty or DRM
+  state of the real open the lookup shares a node with.
 - `/var`, `/tmp`, `/run` and the `/etc` overlay stay tmpfs: per-boot state
-  does not belong on the medium, and FAT has no symlinks or modes.
+  does not belong on the medium. What should last -- the accounts
+  (`/home/.users.db`) and the users' folders -- lives under `/home` on the
+  disk.
 
 `Drivers/FileSystem/FAT32/Tests/run.sh` builds an image with
 `Tools/fat_image.py` from a fixture tree and runs the real `FAT32_Main.c`
@@ -470,8 +593,19 @@ against it on the host. It checks listed name case and lookups, reads at
 every kind of offset against the fixture, and the number of FAT reads a
 sequential read takes. It also checks the case of names the driver creates,
 reads of fragmented and truncated-then-regrown files through a handle with
-stale positions, and finally `fsck.fat -n` on the image after the driver's
-writes.
+stale positions, renames (files and directories, across directories, over
+existing names, case-only, with handles open), XSym links (round trip,
+damaged checksum, a 1067-byte file that is not a link) and open files
+(unlinked or renamed over while open and then written, grown and truncated
+while other files take free clusters; two handles on one file; `creat`
+over an open file; a stale chain position after another handle's
+truncate, with and without a read in between), the disk writes an append
+costs (at most 10 per 64 KiB), the FAT reads an append and a write at any
+offset cost in files of 20 MiB, in one run and split, and the writes a delete
+costs, the free space reported against the FAT itself down to a full volume,
+and zeros wherever a write past the end does not reach, on clusters a deleted
+file left its bytes in. Last come `fat_image.py verify` and `fsck.fat -n`
+on the image after the driver's writes.
 
 ## 12. ext2/3/4 volumes under `/mnt`
 
@@ -561,8 +695,8 @@ immutable, `EA_INODE`, casefolded or flagged `HUGE_FILE`.
 **VFS limits that show through.** Offsets and sizes in `vfs_read_at` /
 `vfs_write_at` are 32-bit, so files are reachable up to 4 GiB (a larger file
 reports 4 GiB - 1). There are no hard links (`link(2)` has no VFS hook; existing
-ones read fine and unlinking keeps the count right), no `chown`, no
-extended attributes and no `statfs`.
+ones read fine and unlinking keeps the count right), no `chown` and no
+extended attributes.
 
 **Kernel pieces added for it.** Driver API 2.7 (`driver_api_disk_t`:
 `count`, `info`, `read`, `write` for any disk, in 512-byte units);

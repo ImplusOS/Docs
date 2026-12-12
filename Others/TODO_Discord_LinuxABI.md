@@ -148,6 +148,12 @@ i386 の front end はもともと Linux の並びで変換していたので、
   ディレクトリでもない」と報告されていた。`AT_SYMLINK_NOFOLLOW` が無い限り
   `newfstatat()` と同じく最後の要素をたどる。
 
+（2026-12-12 再発）`/home` を FAT32 に移したあと、同じ表示でまた止まって
+いた。FAT32 はモードを保存しないので `fchmod` が効かず、`statx` が既定の
+0644 を返していたため。モードを持たないディスク／光学メディアのファイルは、
+Linux の vfat と同じく実行可能（0755）と答えるようにした
+（`linux_unstored_file_mode()`、`Compat/Linux/Syscall_LinuxCompat.c`）。
+
 ### 2.7 Electron のログが serial に出ない — 0/1/2 の fstat
 
 何もつながっていない 0/1/2 は serial に書かれるコンソールだが、fd 表に
@@ -324,6 +330,95 @@ QR コードでのログイン）が表示され、入力欄に文字を打て�
 メインウィンドウが開くまでの時間も、修正前の約 3.5 分から約 25 秒に
 縮んだ。
 
+### 2.13 レンダラが落ちたあとの自動再読み込みが真っ黒のまま — fd の上限 1024
+
+ログイン後にレンダラが落ちる（2.14）と、Discord は
+`[WebContents] crashed ... reloading` でページを読み直す。しかし画面は
+黒いままだった。CDP の `Page.crash` でレンダラを落とすと再現する
+（status 133）。読み直したページのスクリプトは、すべて
+`net::ERR_INSUFFICIENT_RESOURCES` で読み込みに失敗していた。
+
+原因は network service（`--utility-sub-type=network.mojom.NetworkService`）
+の fd 不足だった。Linux プロセスの fd 表（`Compat/Linux/Linux_FdTable.c`）
+は 1024 個の固定長で、`setrlimit`／`prlimit64(RLIMIT_NOFILE)` は受け付ける
+だけで何もしていなかった。Chromium はブラウザ起動時に
+`base::IncreaseFdLimitTo(8192)` で上限を上げ、子プロセスもそれを前提に
+する。network service は応答 1 本ごとに `/dev/shm` のデータパイプ
+（約 2 MiB）を 1 つ持ち、simple cache はファイルを最大 512 個ほど開いて
+おく。キャッシュから一度に読み直すと、合計が 1024 を超えた（実測:
+`/dev/shm` 453 個 + キャッシュのファイル 533 個）。
+
+**修正**:
+- `Linux_FdTable.c`: fd 表を可変長にし、本物の RLIMIT_NOFILE を持たせた。
+  ソフト上限 1024、ハード上限 `LXFD_MAX` = 4096（Linux の `fs.nr_open`
+  に当たる）。表は足りなくなったら倍に伸ばす。上限は fork で子に、exec
+  後もそのまま引き継がれる。`dup2` でソフト上限以上の番号を指すと EBADF、
+  空きが無ければ EMFILE。
+- `Syscall_LinuxCompat.c`: `prlimit64`／`setrlimit` で NOFILE を設定できる
+  ようにした（`cur > max` は EINVAL、4096 超は EPERM）。それ以外の資源は
+  これまで通り受け付けるだけ。`setrlimit` は `prlimit64` に回すようにした
+  （以前は何もせず 0 を返していた）。古い値の受け取り先なしで
+  `prlimit64` を呼ぶと EFAULT になっていたバグ（括弧の付け方）も直した。
+- `/proc/self/limits` の「Max open files」も、そのプロセスの値を出す。
+- `config.h`: システム全体の fd 表 `OS_CONFIG_FILE_MAX_FD` を 2048 → 4096。
+- 診断: 足りなくなったとき serial に理由を出す。Linux プロセスの fd が
+  尽きたら `[OS] [FD] pid N: all M descriptors in use ...`（種類ごとの数と、
+  ファイルならマウント別・サイズ別の内訳）、全体の表が尽きたら
+  `[OS] [FILE] descriptor table full ...`（使っている上位 3 プロセス）、
+  共有メモリのオブジェクト表（1024 個）が尽きたら
+  `[OS] [SHM] all N shared-memory objects in use`。どれも数百回に 1 回だけ
+  出す。
+
+結果: `Page.crash` で 3 回落としても、毎回 8〜10 秒で読み直して描画まで
+進んだ。EMFILE も `ERR_INSUFFICIENT_RESOURCES` も出なかった。
+
+### 2.14 ログイン直後にレンダラが SIGILL（status 132）— libffmpeg の PBLENDVB
+
+ログインに成功し、`/app` に移ってゲートウェイの HELLO を受け取った直後、
+レンダラが SIGILL（`exit ... status=132`、exitCode 33792）で落ちていた。
+本物のアカウントは使わずに再現できる。偽のトークンを localStorage に
+置いて読み直し、CDP の Fetch で API の 401／403 を 503 に書き換える。
+するとクライアントはログアウトせずゲートウェイにつなぎ、HELLO →
+IDENTIFY → 4004（認証失敗）の途中で同じように落ちる。
+
+translator の SIGILL のログにモジュール名を出すようにした
+（`signal.c` の `guest_module_of()`）。`/proc/self/maps` は、ファイルの
+private mmap に名前を出さない（カーネルが中身を無名メモリに写すため）。
+そこで ld.so の `DT_DEBUG` → `r_debug` → `link_map` をたどり、各
+オブジェクトの範囲を ELF の phdr から求める。これで落ちた場所が
+`libffmpeg.so + 8f67d` の `pblendvb %xmm0,%xmm3,%xmm2`（SSE4.1）と
+分かった。FFmpeg の CLMUL 版 CRC で、CPUID の PCLMULQDQ だけを見て
+SSE4.1 を確かめずに使う。translator の CPUID は SSE4.x を報告しないが、
+PCLMULQDQ はホストに PMULL があれば報告する。現実の CPU に、PCLMULQDQ が
+あって SSE4.1 が無いものは無い。
+
+**修正**（`Userland/Application/Translator`）:
+- `x86_sse.c`: SSE4.1 を全部実装した（PBLENDVB／BLENDVPS／BLENDVPD、PTEST、
+  PMOVSX／PMOVZX、PMULDQ、PCMPEQQ、PACKUSDW、PMIN／PMAX、PMULLD、
+  PHMINPOSUW、MOVNTDQA、ROUNDPS／PD／SS／SD、BLENDPS／PD、PBLENDW、
+  INSERTPS、DPPS／DPPD、MPSADBW。挿入・取り出しは以前からある）。SSE4.2 は
+  PCMPGTQ と CRC32。文字列比較（PCMPxSTRx）は未実装。CPUID は変えない
+  （報告しないまま）。
+- `x86_jit.c`: `sse3_known()` に上の命令を加え、JIT から interpreter の
+  ヘルパーを呼ぶ。フラグを書く PTEST だけは命令ごと interpreter に渡す。
+- `Tests/x86_diff.c`: `t_sse41()` を追加した（xmm0 のマスク、即値すべて、
+  NaN・非正規化数を含むレーン、メモリ形式）。ゲスト（arm64、JIT）での
+  58,621 行が Rosetta の出力と一致した。PTEST だけは ZF・CF しか比べない。
+  SDM では AF・OF・PF・SF を 0 にし、translator もそうするが、Rosetta は
+  それらを変えないため。
+
+結果（arm64、HVF、8 GiB）: 偽のトークンで HELLO → IDENTIFY → 4004 →
+`/login` まで進み、レンダラは落ちずにログイン画面を描き直した（SIGILL、
+status 132 ともに 0 件）。同じイメージで `Page.crash` で落としても、
+約 14 秒以内に読み直してログイン画面が出た（2.13 との組み合わせ）。
+
+Discord 1.0.172 の `libffmpeg.so` と `Discord` 本体を逆アセンブルし、
+SSSE3 より新しい命令の数を数えた。`libffmpeg.so` で CPUID を見ずに
+通りうるのは上の SSE4.1 だけ（AVX は CPUID で分岐している）。
+`Discord` 本体には SSE4.1／4.2、BMI1/2、POPCNT、ADX、SHA、AVX 系も
+あるが、BoringSSL・Skia・libyuv・dav1d などの CPUID 分岐の先にある。
+PCMPxSTRx と CMPXCHG16B は無かった。
+
 ## 3. 調べ方のメモ
 
 - `/etc/ImplusOS/linux-env/discord.env` に
@@ -381,6 +476,22 @@ QR コードでのログイン）が表示され、入力欄に文字を打て�
 - `XL_DUMP` で futex 待ちのスレッドを見るとき、`rdx`（待つ値）が他の
   スレッドの tid で、アドレスがそのスレッドのスタック上端なら
   `pthread_join` である。
+- レンダラを落としたあとの振る舞い（2.13）は CDP の `Page.crash` で
+  試せる（status 133）。`SystemInfo.getProcessInfo` で pid とプロセスの
+  種類（renderer、utility の network service など）の対応が取れる。
+- ログイン後の処理は、本物のアカウントなしで途中まで試せる（2.14）。
+  iframe 経由で localStorage の `token` に偽のトークン（JSON 文字列）を
+  置いて読み直す。`Fetch.enable`（`https://discord.com/api/*`、
+  `requestStage: "Response"`）で 401／403 を 503 に差し替えると、
+  クライアントはログアウトせずにゲートウェイへつなぎ、HELLO → IDENTIFY →
+  close 4004 まで進む。4004 のあとは `/login` に戻る。
+- 資源不足は serial に出る: `[OS] [FD]`（Linux プロセスの fd）、
+  `[OS] [FILE]`（全体の fd 表）、`[OS] [SHM]`（共有メモリの
+  オブジェクト）。Chromium 側では `net::ERR_INSUFFICIENT_RESOURCES` が目印。
+- translator の SIGILL の行（`... SIGILL (code 2) at pc ...`）の続きに、
+  `in <モジュール> + <オフセット>` が出る。モジュールのファイルを
+  ホストの `x86_64-elf-objdump -d` で逆アセンブルし、そのオフセットを見れば
+  命令が分かる。
 
 ## 4. 残課題
 
@@ -391,7 +502,17 @@ QR コードでのログイン）が表示され、入力欄に文字を打て�
   （example.com の表示）と Firefox（初回起動画面）の起動は確かめた。
   Wine・GTK アプリ・Xorg 単体は確かめていない。
 - ログインそのもの（アカウントでのログイン、その後のメイン画面、音声）は
-  試していない。
+  試していない。偽のトークンでゲートウェイの 4004 まで進むことだけ
+  確かめた（2.14）。本物のログインで READY を受け取ったあとは、
+  別の命令や資源不足に当たるかもしれない。
+- 2.13 で fd の上限を本物にしたので、`setrlimit(RLIMIT_NOFILE)` を
+  下げるプログラムは EMFILE に当たるようになった（Linux と同じ）。
+- 共有メモリ（`/dev/shm`、`memfd`）は作った時点で全部のページを確保する。
+  network service のデータパイプは 1 本約 2 MiB なので、2.13 の場面では
+  ピークで約 0.9 GB になった。8 GiB では足りているが、遅延確保にしたい。
+- translator は SSE4.2 の文字列比較（PCMPxSTRx）、CMPXCHG16B、AVX を
+  実装していない（CPUID でも報告しない）。CPUID を確かめずに使うコードが
+  あれば、同じように SIGILL になる。
 
 - インストール済みシステムでは `$XDG_CONFIG_HOME` が `/home/implus` の
   ディスク上にあり、そのファイルシステム（モジュールの FAT32/exFAT、

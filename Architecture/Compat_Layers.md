@@ -426,7 +426,8 @@ Programs ask in two ways, and both are answered:
 - **`/proc/net/route`** (and `/proc/self/net/route`): the IPv4 main table in
   Linux's text form, with `eth0`'s default route through the gateway and
   its subnet route. ProcFS asks the Linux layer for `/proc/net/*` through
-  `procfs_set_net_hook()`; no other file there exists. Wine's
+  `procfs_set_net_hook()`; the only other file there is `/proc/net/tcp`
+  (the IPv4 TCP connections, `tcp_format_proc_net()`). Wine's
   `nsiproxy.sys` reads this file for `GetIpForwardTable()` and
   `GetBestRoute()`, so without it Windows programs saw an empty route
   table.
@@ -511,6 +512,108 @@ up to the installer's first window from 220 to 150 s. A drain notifies
 globally only when the pipe was full, the one state a parked POLLOUT poller
 can be waiting on. Writes still notify globally, for poll/epoll/select
 readers.
+
+### 6.9 `epoll` and `poll` sets of any size
+
+An epoll instance's interest list grows on demand, from 32 to 8192 entries
+(`Core/syscall/Syscall_Epoll.c`), and `poll`/`ppoll` take as many descriptors
+as a process can have (4096). Both are scanned in batches of 64, so neither
+holds its lock, or needs a kernel buffer, for the whole set.
+
+The old limits were 192 and 256. wineserver watches one request pipe per
+Windows thread and runs all of Wine on one thread. When `epoll_ctl()` refuses
+a descriptor it gives up epoll for good and calls `poll()` with all of them;
+past 256 that failed with `EINVAL` at once, and wineserver spun on it. The
+Steam client has about 900. Every Windows program then stands still, each
+thread blocked in `read` on its wineserver reply pipe, while one CPU is busy.
+
+### 6.10 `MAP_SHARED` of a file on a disk
+
+All writable shared mappings of one file, in any process, map the same
+physical pages (`Core/memory/SharedFile.c`). A store through one is seen
+through the others at once, `read()` on any descriptor sees it, and
+`write()` and `ftruncate()` show up in the mappings: the VFS asks for those
+pages on every read and write of a file that has them
+(`vfs_set_mapped_files()`, `Core/vfs/VFS.h`). Changed pages go back to the
+file on `msync()`, when a mapping goes away -- `munmap`, `MAP_FIXED` on top of
+it, exec, exit, a killing signal -- and with the last one at the latest. Which
+pages changed is found by comparing each with a hash of what the file holds.
+(tmpfs files and memfds had shared pages already, `vfs_driver_t::share_map`.)
+
+Before, such a mapping was a private copy made by `mmap()` and written back
+by `munmap()` alone. Wine puts named sections of files in the user's profile
+on it, and gives up a view in its reserved address space with a `PROT_NONE`
+`MAP_FIXED` mapping instead of `munmap()`. So WinINet's cache index
+(`index.dat`) was all zeros for every program but the one that created it,
+and stayed so on the disk. The next program to open it tried to rebuild it,
+could not delete what another had open, and called itself again until its
+stack ran out: Steam's updater, 16 seconds into the first start.
+
+Along with it:
+- `munmap()` and `MAP_FIXED` over part of a fixed shared mapping take that
+  part and leave the rest (`shared_memory_unmap_range()`,
+  `shared_memory_replace_range()`). The old record used to survive a
+  `MAP_FIXED`, and a later `munmap()` nearby unmapped the whole of it, along
+  with whatever had been mapped there since.
+- An object may be mapped any number of times (32 before).
+- An open file on a disk knows its size when another descriptor changed it,
+  and the 4 KiB read cache of a descriptor is dropped when the file was
+  written through another one (`vfs_content_generation()`).
+
+Different from Linux: after `fork()` the child has copies of the pages, and
+a read-only `MAP_SHARED` mapping joins only when a writable one exists
+already; otherwise it is a snapshot (small ones) or demand-paged (FileMap).
+
+### 6.11 File locks
+
+`fcntl(F_SETLK, F_SETLKW, F_GETLK)`, their `F_OFD_` twins and `flock()` are
+real locks (`Core/syscall/FileLock.c`), with Linux's rules:
+
+| | Belongs to | Gone when |
+|---|---|---|
+| record lock | the process | it closes *any* descriptor of the file, or ends |
+| OFD lock, `flock()` | the open file description | its last descriptor or mapping goes |
+
+Record locks of both kinds exclude each other, `flock()` is apart, a forked
+child has none of its parent's record locks, and unlocking the middle of a
+range leaves two. A waiter looks again every 10 ms. Different from Linux: there
+is no deadlock detection (`EDEADLK`), a signal handler does not end the wait
+with `EINTR` (the call is made again, as if by `SA_RESTART`), and locks on
+things without a file behind them (pipes, memfds, directories) are granted as
+before.
+
+Until 2026-12-12 every lock was granted to everybody, and that lost data.
+wineserver holds a record lock on `<server dir>/lock` for as long as it lives:
+the next one starts only when the last has written the registry back. Without
+it, a program started in the seconds after another one had ended got a new
+wineserver that read the registry as of the old one's last periodic save (every
+30 s), and later saved that over the complete one. On a first start of Steam
+the installer's session follows wineboot's closely enough; now and then
+everything wineboot had registered after that save was missing -- 3290 keys,
+the 32-bit crypto providers among them, so that Steam's updater could not do
+HTTPS ("Steam needs to be online to update", `http error 0` in
+`logs/bootstrap_log.txt`).
+
+### 6.12 AF_UNIX connections waiting to be accepted
+
+`connect()` makes the server's end of the connection itself and puts it in
+the listener's backlog, as on Linux (`unix_socket_connect()`,
+`IPC/UnixSocket.c`). `accept()` hands out the one that has waited longest.
+What a client writes, and the descriptors it sends, before it is accepted are
+in that end's own ring; a client that leaves early is accepted all the same,
+hung up behind its bytes; and when the listener closes, the waiting clients
+see a hangup. A connection counts as an arrival on the listener for
+edge-triggered epoll. Different from Linux: the `listen()` backlog size is not
+enforced, so `connect()` never waits.
+
+Until 2026-12-12 there was no server's end before `accept()`, so clients wrote
+into the one ring of the listener, and `accept()` moved all of it to the
+connection it made. Of two X clients connecting at the same moment, the first
+accepted got both setup requests. The second waited for an answer that never
+came, and the X server took its 12 bytes for the start of a request of the
+first one, which then lost its next real request and waited too. Wine starts
+two `explorer.exe` side by side while it creates a prefix; about one first
+start in fourteen stood still there, with the machine idle.
 
 ## 7. Programs for the other CPU: the translator
 
@@ -699,13 +802,129 @@ image.
     window (§6.4), since the area had also been Wine's only place for what
     it searches for upward from 4 GiB.
 
-  The client now runs. It reinstalls its own, already installed update on
-  every start: the manifest is downloaded, `uninstalled manifest found in
-  package\steam_client_win64 (1)` is logged, then extract, install, exit
-  42, relaunch. The following are fine: the pending manifest is unlinked,
-  `rename()` over existing and open files works, `.installed` is intact,
-  and the recorded mtimes match. Why the updater still treats that version
-  as uninstalled is open.
+  The client reaches its sign-in window ("Sign in to Steam", with the QR
+  code from Valve's servers), which takes about a minute from the icon once
+  it is installed; typing and the mouse work in it. It updates itself when
+  there is something to update and otherwise logs `Nothing to do`. What that
+  took, after the crash above, in the order it was found:
+  - `read()`/`pread()` on a file return the whole count, up to Linux's
+    0x7ffff000 bytes, where they used to stop short at the kernel's copy
+    buffer.
+  - A write to a page the program itself made read-only is its SIGSEGV
+    again (`own_page` in `Arch/arm64/cpu/Exception.c`). The file-mapping
+    fault path called it served, and the write was retried for ever. Wine
+    does that on purpose while it relocates a DLL, with the loader lock
+    held. An abort that keeps coming back at one instruction and page is
+    reported on the serial line ("the same abort keeps coming back").
+  - FAT32 gives an open file an identity that survives a rename and is not
+    handed to another file meanwhile (VFS_and_FileSystems.md). The updater
+    moves new files over mapped ones; cached pages of the old `steamui.dll`
+    were then served for the new one.
+  - `/proc/net/tcp` (§6.6).
+  - 2048 pipes and 8192 descriptors system-wide, for 256 and 2048: each Wine
+    thread has three pipe ends, and the client with its web helper runs
+    several hundred threads.
+  - Descriptor ranges of their own for Linux and native programs
+    (`allocate_fd_locked()`, `Core/syscall/Syscall_File.c`). Linux programs
+    took the lowest free global numbers, and native programs can use only
+    those below 512: with Steam open and its ~1800 descriptors, the desktop
+    could not start another program ("descriptor table full" on the serial
+    line). Linux programs now get 1024 and up. A file that one passes to a
+    native program (a `wl_shm` pool to the window manager) is duplicated into
+    the native range on receipt.
+  - A REX prefix that another prefix follows is ignored (Translator README).
+  - `epoll` and `poll` sets of any size (§6.9).
+  - `bind()` to port 0 picks the port at once, and packets for 127.0.0.1
+    come back (Network_Stack.md §4.1, §5). The client's interface is web
+    pages in `steamwebhelper.exe` that reach `steam.exe` through
+    `ws://127.0.0.1:<port>/`. Without either it showed "Unexpected Transport
+    Error".
+  - Shared pages for `MAP_SHARED` of disk files (§6.10). The 32-bit updater
+    crashed on its first start in a new prefix, over a WinINet cache index
+    that read as zeros.
+  - File locks (§6.11), for a registry that keeps its 32-bit half, and a
+    backlog for AF_UNIX connections (§6.12), for a prefix creation that does
+    not stand still.
+  - Running out of memory ends a program, not the machine. Steam and two
+    browsers do not fit in 8 GiB. The signal frame for a process was written
+    with the process table locked, and when the copy-on-write copy of its
+    stack page failed for want of a page, the kernel's own write faulted and
+    the fault handler waited for that lock. `signal_prepare_user_range()`
+    (`Core/process/ProcessManager_Create.c`) makes the pages present and
+    private first; a process whose frame cannot be written is killed ("no
+    signal frame" on the serial line).
+  - Less memory: the kernel heap grows as it is needed
+    (Kernel_Architecture.md §3.3) instead of taking an eighth of the machine
+    at boot, and the translator keeps about half as much per translated block
+    (its README). With Steam at its sign-in window, 2.0 GiB of 8 are free,
+    where 0.9 GiB were; Chromium fits beside it.
+  - FAT32 appends that do not slow down with the file, and ENOSPC and
+    `statfs` for a disk that fills up (VFS_and_FileSystems.md §11).
+  - Arial and the other families every Windows has, as the Liberation fonts
+    (`Vendor/LinuxRuntime/stage-wine.sh`). While a web font loads, Blink
+    asks DirectWrite for one of them as a last resort, and with none
+    installed it drops the web font too: every label was blank.
+
+  The web helper is started with `-no-cef-sandbox -cef-disable-gpu
+  -cef-disable-gpu-compositing` (`Steam.program`). Chromium's sandbox cannot
+  start its children under Wine, and there is no Direct3D device to use, so
+  the interface is drawn in software. Games have the same limit: what needs
+  Direct3D gets wined3d on llvmpipe, all of it translated.
+
+  To look inside the interface, add `-cef-enable-debugging` to `Arguments=`
+  and forward a host port to guest port 8080: that is Chromium's DevTools
+  protocol. Its requests and console tell more than Wine's log.
+
+  Steam is on the arm64 image by default (Start menu, ゲーム). The build
+  fetches only Valve's installer (`Userland/Application/Wine/Makefile`,
+  target `steam`; the URL has no version, so a changed file is staged
+  with a warning) and cuts its icon out of it (`Tools/pe_icon.py`). The
+  entry runs `Wine.ELF .../Programs/Steam/Steam.program`; that description
+  names the installed program (`C:\Program Files (x86)\Steam\steam.exe`)
+  and the installer (`SteamSetup.exe /S`). The launcher runs the installer
+  first when the program is not in the user's prefix yet
+  (`Wine/Start.c`). Two faults stopped that first install:
+  - Debian's Wine keeps the name of wineserver's socket directory
+    (`/tmp/wine-XXXXXX`) in `$WINEPREFIX/wineserver` and replaces that
+    file whenever its mode is not 0400. With the prefix in a FAT32 home,
+    which keeps no modes, every Wine process made a directory of its own
+    and the client never found its server (`wine: chdir to
+    /tmp/wine-.../server-...: No such file or directory`). Wine uses
+    `/run/user/<uid>/wine` instead when `/run/user/<uid>` exists; the login
+    screen now makes it, and the Wine launcher runs Wine as the session's
+    uid (Userland_Specification.md, login screen).
+  - Process ids were reused at once: a pid is its process-table slot, and
+    the lowest free slot was handed out. wineserver watches a Windows
+    process that has gone with `kill(pid, 0)` for about half a second
+    (`process_sigkill()`) and then sends it SIGKILL. wineboot starts
+    `winemenubuilder.exe` (disabled, gone in 25 ms) right before
+    `services.exe`, which got its pid and, half a second later, the
+    SIGKILL ("Unexpected termination of services.exe - exit code 1");
+    without services the installer exits with 2. `find_free_slot()`
+    (Core/process/ProcessManager_Create.c) now passes over a slot freed
+    in the last 3 s while another one is free.
+
+  Building the prefix in the FAT32 home took 12.5 minutes, because writing
+  ran at under 2 MB/s. The cause was Linux `write()` going down in 512-byte
+  pieces, plus a cluster-at-a-time file growth (VFS_and_FileSystems.md §11).
+  That outlasted Wine's five-minute wait for wineboot, and once the prefix
+  came out with its 32-bit half unfinished:
+  - The `Wow64Install` rundll32 ran its DLL registrations but never got to
+    AddReg, so the 32-bit `ProgramFilesDir` was left as shell32's
+    unexpanded default, `%SystemDrive%\Program Files (x86)`.
+  - NSIS offered that path as the install directory, with Install greyed
+    out, and `/S` exited with 2.
+  - `wineboot -u` repaired it.
+
+  (A 32-bit half that stops short like this is also what the missing file
+  locks of §6.11 left behind, and that may have been the cause here too.)
+
+  With the writes fixed, the prefix takes about a minute, the installer a few
+  seconds, and the first launch from the Start menu goes straight on to
+  the update download (336 MB in about a minute). Should a prefix still come
+  out like that, the launcher catches it: when the program is
+  still missing after the installer has run, it runs `wineboot -u` and
+  then the installer once more.
 
   On the x86_64 kernel nothing of this is done: the GDT has 0x23 and the TLS
   entries (§6.3), but a 64-bit process cannot `int $0x80`, and it can use

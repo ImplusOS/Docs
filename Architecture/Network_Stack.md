@@ -1,7 +1,7 @@
 # Network Stack — ImplusOS
 
-*Last reviewed: 2026-12-05 (DHCP moved to userland, §6; earlier: post phase P5
-of `Docs/Others/TODO_OS_Refactor.md`).*
+*Last reviewed: 2026-12-12 (loopback, §4.1; `bind()` to port 0, §5; earlier: DHCP
+moved to userland, §6; post phase P5 of `Docs/Others/TODO_OS_Refactor.md`).*
 
 ## 1. Layers and where they live
 
@@ -155,6 +155,39 @@ The link generation counts link-up transitions of the active NIC, whether it
 is a wired VirtIO-Net device or a Wi-Fi association completing; the DHCP
 client watches it (§6).
 
+### 4.1 Loopback
+
+A packet for 127.0.0.0/8 or for the machine's own address never reaches the
+NIC (`ipv4_is_loopback()`, `Network/ipv4.c`). `ipv4_send_from()` copies it
+into a queue (at most 2048 packets; past that they are dropped, and TCP sends
+them again), and `ipv4_loopback_deliver()` hands the queue to the same
+protocol handlers a received packet goes to. It is queued and not delivered
+on the spot because TCP sends with its table locked.
+
+- The queue is worked off by the network poll, inside the same
+  one-CPU-at-a-time section as the NIC's receive path.
+  `network_stack_poll_due()` is true while anything waits, and
+  `network_stack_deliver_loopback()` is called right after the socket calls
+  that send (`connect`, `send`, `sendto`, `recv` for its window update,
+  `shutdown`), so a local round trip does not wait for a tick. `close()` does
+  not call it, since it also runs while a process is torn down: that FIN goes
+  with the next system call or tick.
+- The source address of a packet for 127.x is 127.0.0.1, for our own address
+  that address (`ipv4_source_for()`). A packet from the wire that claims a
+  127.x source is dropped (RFC 1122 3.2.1.3).
+- `bind()` to 127.0.0.1 is remembered for `getsockname()` only: such a
+  listener still accepts connections from the network.
+- The stack, loopback included, starts with the NIC driver. Without a NIC
+  there is no loopback either.
+
+Until 2026-12 there was no loopback: packets for 127.0.0.1 went to the
+gateway. The Steam client is two programs that talk through
+`ws://127.0.0.1:<port>/`.
+
+The `listen()` backlog counts only connections nobody has accepted yet. It
+used to count every live connection of the listener, so a server with a
+backlog of 5 never had more than 5 clients.
+
 ## 5. Sockets: who may use one
 
 `Kernel/Core/syscall/Syscall_Socket.c` holds the AF_INET socket table
@@ -197,9 +230,12 @@ native UDP syscalls create.
 `bind()` to port 0 means "any free port", as on Linux:
 
 - A UDP socket gets an ephemeral port immediately.
-- A TCP socket gets one from `connect()`, which picks it under the TCP
-  table's lock, or from `listen()`.
-- `listen()` on a socket that was never bound picks a port as well.
+- A TCP socket gets one immediately as well, from 32768-49151, so that
+  `getsockname()` can report it before `listen()`. It used to wait for
+  `connect()` or `listen()`; wineserver asks in between and remembers the
+  answer, and Steam, which finds a free port that way, was told port 0.
+- `listen()` on a socket that was never bound picks a port as well, and
+  `connect()` on one takes a port from 49152 up.
 
 ## 6. Address configuration: `com.ImplusOS.dhcpclient`
 

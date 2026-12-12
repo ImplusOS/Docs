@@ -182,7 +182,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 ### 3.2 メモリ管理
 
 - [x] **mremap の実装**: `Syscall_VM.c` に実装(既定は「新規領域確保+コピー+旧領域解放」方式)。理由はコード内コメント参照(既存の bump/free-list アロケータに「その場で伸長」する安全な手段が無いため)。**本セッションで MREMAP_FIXED / MREMAP_DONTUNMAP も実装**（`syscall_vm_mremap5`、§4 参照）。
-- [x] **MAP_SHARED / ファイル mmap のライトバック**: 第3セッションで実装（登録表＋`msync`(26)／`munmap`／exit での `linux_pwrite64` 書き戻し）。**プロセス間ライブ・コヒーレンシは無し**（page cache 不在）。匿名共有（memfd/`/dev/shm`）は従来どおり tmpfs 実体で機能。
+- [x] **MAP_SHARED / ファイル mmap のライトバック**: 第3セッションで実装（登録表＋`msync`(26)／`munmap`／exit での `linux_pwrite64` 書き戻し）。**プロセス間ライブ・コヒーレンシは無し**（page cache 不在）。匿名共有（memfd/`/dev/shm`）は従来どおり tmpfs 実体で機能。 **2026-12-12: ディスク上のファイルの書込可能な MAP_SHARED は共有ページになり、プロセス間で一致し exit でも書き戻す**（`Core/memory/SharedFile.c`、`Compat_Layers.md` §6.10）。
 - [x] **madvise**: no-op で 0 を返す実装(`Syscall_LinuxCompat.c` linux_madvise)。
 - [x] **mincore**: 全ページ resident(1)として返す簡易実装。
 - [x]/[~] **COW fork**: 第3セッションで実装。ただし **`KERNEL_COW_FORK`（`kernel/config.h`）既定 0 で無効**（詳細は §4quater / 冒頭追記）。有効時は物理ページ参照カウント＋`PAGE_COW` PTE＋PF ハンドラ COW フック＋`process_clone_address_space` の COW clone（失敗時 eager copy フォールバック）。`-DKERNEL_COW_FORK=1` でのフルビルド／`-Werror` 通過は確認済み、起動検証は未。
@@ -280,7 +280,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 - **epoll_pwait / epoll_pwait2**（281/441）— epoll_wait と同一（sigmask は同期シグナル配送のため無視）。pwait2 の timespec timeout は ms に変換。
 - **faccessat / faccessat2**（269/439）— AT_FDCWD 限定で `syscall_access` にマップ（glibc の `access()` はこれ経由）。
 - **mkdirat / unlinkat / renameat / renameat2**（258/263/264/316）— AT_FDCWD 限定。
-- **fsync / fdatasync / syncfs / sync / flock / fadvise64**（74/75/306/162/73/221）— 0 を返す。
+- **fsync / fdatasync / syncfs / sync / flock / fadvise64**（74/75/306/162/73/221）— 0 を返す。 **2026-12-12: flock は実際のロックになった**（`Compat_Layers.md` §6.11）。
 - **mlock / munlock / mlockall / munlockall / mlock2**（149-152/325）— 0（swap/reclaim 無し）。
 - **membarrier**（324）— CMD_QUERY で portable コマンドの mask、それ以外は 0。
 - **getrusage**（98）— ゼロ埋め。
@@ -301,7 +301,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 | 項目 | 状態 | メモ |
 |---|---|---|
 | **COW fork** | ✅実装 / 既定無効 | 参照カウント（`Memory_Main`）＋`PAGE_COW`＋PF フック＋COW clone を実装。`KERNEL_COW_FORK`（`kernel/config.h`）で切替、既定 0。QEMU 検証後に有効化する想定。`-DKERNEL_COW_FORK=1` フルビルド／`-Werror` 通過済み。 |
-| **MAP_SHARED / ファイル mmap ライトバック** | ✅実装（制限あり） | 登録表＋`msync`(26)／`munmap`／exit での書き戻し。プロセス間ライブ・コヒーレンシは無し（page cache 不在）。匿名共有（memfd/`/dev/shm`）は tmpfs 実体で従来どおり。 |
+| **MAP_SHARED / ファイル mmap ライトバック** | ✅実装（制限あり） | 登録表＋`msync`(26)／`munmap`／exit での書き戻し。プロセス間ライブ・コヒーレンシは無し（page cache 不在）。匿名共有（memfd/`/dev/shm`）は tmpfs 実体で従来どおり。 **2026-12-12: ディスク上のファイルの書込可能な MAP_SHARED は共有ページになり、プロセス間で一致し exit でも書き戻す**（`Core/memory/SharedFile.c`、`Compat_Layers.md` §6.10）。 |
 | **フォント（TTF/OTF 実バイナリ）** | ✅実装 | `EtcFS.c` に `/etc/fonts/fonts.conf`。実 TTF は `BootManager/Resource/Fonts/NotoSansJP-Regular.ttf` を `WITH_CHROME=1` で `/usr/share/fonts` にステージ。 |
 | **タイムゾーン（/etc/localtime）** | ✅実装 | 妥当な IANA `Etc/UTC` TZif（114B、システムの実体コピー）を `EtcFS.c` に静的埋め込み。 |
 | **ビルド済み Chromium の同梱** | ✅実装 | `Userland/Application/com.ImplusOS.chrome/`（ステージのみ）。`WITH_CHROME=1 make image` で `/Userland/com.ImplusOS.chrome/` に展開＋glibc 自動同梱＋イメージ拡大。 |
@@ -735,7 +735,8 @@ ALSA のカーネル ABI を新設した（`Core/sound/ALSA.[ch]`、
 - クラッシュの原因は 3 つ。(1) `execve` が ENOENT でもプロセスを殺していた
   （PATH 探索が最初の候補で終わる）→ 戻れない地点の前に存在確認。
   (2) ネイティブ ELF に argv が渡っていなかった → `launch_argument` に連結。
-  (3) カーネルヒープ（128 MiB 上限）の枯渇 → 空きの 1/8、上限 1 GiB。
+  (3) カーネルヒープ（128 MiB 上限）の枯渇 → 空きの 1/8、上限 1 GiB
+  （現在は起動時 64 MiB から必要に応じて同じ上限まで増える）。
 
 ### 13.5 「エラー 4」とクラッシュ・不安定さ
 
@@ -2472,6 +2473,9 @@ LevelDB は DB を開く前に `<db>/LOCK` を `fcntl(F_SETLK)` で押さえる�
 **これは実装ではなく割り切り**で、カーネルはロック表を持たない。単一の
 ロック取得者が期待する契約だけを満たす（LevelDB はプロセス内の二重ロックを
 自前の表で防いでいる）。別プロセスが同じ DB を開くのは止められない。
+
+**2026-12-12: ロック表を実装した**（`Core/syscall/FileLock.c`、
+`Compat_Layers.md` §6.11）。別プロセスのロックは `EAGAIN`、`F_SETLKW` は待つ。
 
 #### (d) CPL3 由来のフォルトでカーネルがパニックしていた
 

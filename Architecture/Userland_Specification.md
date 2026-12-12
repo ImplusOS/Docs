@@ -17,10 +17,12 @@ The init process is the first user-space process loaded by the kernel.
 
 1. Render the boot screen (framebuffer snapshot / gradient fill), load the
    system font, show the localized welcome text and boot count, fade in.
-2. Spawn `com.ImplusOS.windowmanager` and set its priority; poll
-   `window_get_wm_pid()` until it registers.
-3. Once the WM is up, spawn `com.ImplusOS.sysnotif` (notification daemon).
-4. Free boot-time buffers and enter the idle loop (`sleep_ms()` forever).
+2. Spawn `com.ImplusOS.loginui` (the login screen, §6), which starts the
+   window manager and `com.ImplusOS.sysnotif` once a user has signed in.
+   Without the login screen in the image, init starts the window manager
+   itself, polls `window_get_wm_pid()` until it registers, then spawns
+   `com.ImplusOS.sysnotif`.
+3. Free boot-time buffers and enter the idle loop (`sleep_ms()` forever).
 
 `spawn_with_fallbacks()` tries a list of candidate ELF paths in order, so a
 component can move without breaking init.
@@ -59,7 +61,9 @@ The userland exposes typed C wrapper functions for each syscall category:
 | `WM_Protocol.h` | WM Protocol | Window manager message definitions |
 
 Helper libraries also live under `Userland/API/`: `FreeType.c/.h` (font
-rendering), `UI.c/.h` (widget toolkit) and `Theme.c/.h` (desktop theme).
+rendering), `UI.c/.h` (widget toolkit), `Theme.c/.h` (desktop theme),
+`LinuxEnv.c/.h` (the environment of a Linux program) and `Session.c/.h`
+(who is signed in and where their files are, §6 "Login Screen").
 
 ### Syscall Mechanism (x86_64)
 
@@ -312,6 +316,75 @@ name.
 `[wm] launcher: N app(s) from M desktop entr(y|ies), K running Linux binaries`
 is logged to COM1 on every boot.
 
+### Login Screen (`com.ImplusOS.loginui`)
+
+- Started by init before anything else that has a screen. It draws to the
+  framebuffer with the window manager's own code -- `WM_Raster.c`,
+  `WM_Font.c` (FreeType), `WM_Icons.c` and `WM_Theme.c` are compiled in
+  from the WM's tree, and `Assets.c` supplies the PNG loader they call --
+  so it looks like the desktop: the wallpaper, a taskbar with the logo, a
+  power button (再起動 / シャットダウン in a popup) and the clock, and one
+  window with the WM's frame, shadow and title bar. Its insides follow the
+  UI toolkit's metrics (36 px text boxes and buttons, 48 px list rows).
+- It draws incrementally. The window's shadow is painted once into a
+  wallpaper patch (`build_shade()`, again only when the window changes
+  size), and each frame `refresh()` compares what the window, the taskbar
+  and the power menu show with the previous frame and repaints and presents
+  only those that changed, clipped to them (`draw_present_rects`). Before,
+  every key, hover change and clock second repainted and presented the
+  whole screen, and the shadow alone was about 90 % of that: 8-17 ms a
+  frame on arm64 under HVF, many times that under TCG. A key now costs
+  about 1.4 ms, a clock second 0.6 ms, a pointer move only its two squares.
+- サインイン: the accounts in a list (Up/Down or click), a password box,
+  サインイン and 新しいユーザー…. A wrong password locks the box for 2, 4,
+  8, 16, then 32 s.
+- ユーザーの作成: name, password and confirmation. With no account at all
+  it is the only window, with no way to dismiss it -- a fresh system asks
+  for a user before anything else starts. Names are 1-32 of `[a-z0-9_-]`
+  starting with a letter or `_` (typed upper case becomes lower case), not
+  a system account's (`root`, `nobody`, ... or any `/etc/passwd` entry
+  outside 1000-59999), and unique without regard to case, as FAT32 is.
+- The accounts are `/home/.users.db` on the boot disk, one
+  `name:salt_hex:hash_hex` line each (PBKDF2-HMAC-SHA256, `Library/Crypto`),
+  replaced whole through a `.new` file and a rename; a disk that cannot be
+  written falls back to the per-boot `/var/System/users.db`. uid (and gid)
+  = 1000 + the line's position; lines are only appended
+  (`Accounts.c/.h`).
+- Signing in makes `/home/<name>` with `Desktop`, `Documents`, `Downloads`,
+  `Music`, `Pictures`, `Videos` and the XDG base directories (`.config`,
+  `.cache`, `.local/share`, `.local/state`), writes
+  `.config/user-dirs.dirs` once, rewrites `/etc/passwd` and `/etc/group`
+  (the tmpfs layer of the `/etc` overlay: system entries kept, the image's
+  placeholder `implus` replaced by the accounts), records the session in
+  `/run/session.user`, `/run/session.uid` and `/run/session.home`, makes
+  the runtime folder `/run/user/<uid>` (as systemd-logind does; found by
+  uid, `XDG_RUNTIME_DIR` is not set), and starts the window manager and
+  `com.ImplusOS.sysnotif`. It stays resident as the session leader.
+  Processes keep root credentials; the launchers of Linux programs drop to
+  the session's uid: Chromium, Discord and Firefox, which refuse root, and
+  Wine, whose Debian build puts wineserver's socket folder in
+  `/run/user/<uid>/wine`. Without that folder it uses a `/tmp/wine-XXXXXX`
+  whose name it keeps in `$WINEPREFIX/wineserver` and believes only while
+  that file's mode is 0400. FAT32 keeps no modes, so with the prefix in a
+  FAT32 home every Wine process made a folder of its own, and the client
+  never found its server (`wine: chdir to /tmp/wine-.../server-...: No such
+  file or directory`).
+- `Userland/API/Source/Session.h` is how the rest of the system finds the
+  user: `session_get()`, `session_user_dir()` (a folder of the home, made
+  on demand), and for Linux programs `linux_env_add_session()` (HOME, USER,
+  LOGNAME, `XDG_{CONFIG,CACHE,DATA,STATE}_HOME`; `xsession_run_env()` adds
+  it to every X11 client) and `session_profile_env()`, which keeps a
+  program in `/tmp` for the boot when there is no session or the home
+  cannot hold symlinks. So the data that used to be in `/tmp` --
+  Chromium's profile (`~/.config/chromium`), Firefox's (`~/.mozilla`),
+  Discord's install and login (`~/.config/discord`), the Wine prefix
+  (`~/.wine`, `wine64.env` no longer sets `WINEPREFIX`) and downloads
+  (`~/Downloads`) -- is now in the user's folder and survives a reboot.
+- Unattended login (test rigs): `/var/System/autologin`, or the image's
+  `Resource/autologin.conf`, whose first non-comment line is `name` (an
+  existing account, no password) or `name:password` (made if missing). The
+  shipped file is only comments.
+
 ### Linux Application Host (`com.ImplusOS.linuxapp`)
 
 The generic host for a foreign X11 program: it creates a window, brings up (or
@@ -335,7 +408,11 @@ Steam.exe and exits before Steam.exe has a window, and without the check
 Xorg was stopped under it. Wine's desktop process (explorer.exe) stays
 connected while any Wine program runs. A leftover that holds a connection
 and never shows a window ends the session after 5 minutes
-(`XSESSION_WINDOWLESS_MAX_MS`). Whatever is still running in the program's
+(`xsession_t.windowless_max_ms`, `XSESSION_WINDOWLESS_MAX_MS` by default).
+The Wine launcher lifts that limit. A Windows program may run in the
+notification area with no window at all, as Steam does, and Steam's client
+takes longer than that to show its first window on a first start. The
+session ended under it. Whatever is still running in the program's
 own session is then sent SIGTERM, and SIGKILL 2 s later: Chromium's zygote and
 crash handlers, for example.
 
@@ -372,10 +449,11 @@ rather than an X server.
 
 - ファイル, a file manager in the shape of Windows 11's File Explorer, drawn
   immediate-mode on one UI.h canvas like the task manager: navigation pane
-  (ホーム = the Linux programs' `$HOME`, i.e. `/home/implus` when the system
-  disk can hold a browser profile -- writable and with symlinks, which the
-  FAT32 boot disk has none of -- and `/tmp` otherwise; ダウンロード; Wine (C:) =
-  `/tmp/wine/drive_c`; PC; `/Userland`; `/usr/bin`), breadcrumb address bar
+  (ホーム = the signed-in user's folder, `/home/<user>` -- also the Linux
+  programs' `$HOME` -- or `/tmp` without a session; ダウンロード =
+  `<home>/Downloads`; Wine (C:) = `<home>/.wine/drive_c`, or
+  `/tmp/.wine/drive_c` when the home cannot hold a Wine prefix; PC;
+  `/Userland`; `/usr/bin`), breadcrumb address bar
   (Ctrl+L to type a path), per-folder search filter, details view with
   sortable columns (名前 / 更新日時 / 種類 / サイズ, folders first, natural
   order) or a large-icon view, a preview pane (text, PNG/JPEG/BMP/GIF/TGA,
@@ -385,16 +463,17 @@ rather than an X server.
   type-ahead).
 - Copy, move and delete run as a stack of small steps from `on_tick`
   (`FM_Jobs.c`), a few milliseconds per frame, so a large tree does not
-  freeze the window. Folders are recursed in userland: the kernel has no
-  rmdir and no directory rename (tmpfs `unlink()` of a folder drops only the
-  folder's node; `vfs_rename()` renames files). A folder rename is a move.
+  freeze the window. Folders are recursed in userland: tmpfs has no rmdir
+  and no directory rename (its `unlink()` of a folder drops only the
+  folder's node; its rename renames files), though FAT32 now has both. A
+  folder rename is a move.
   The clipboard is `/run/com.ImplusOS.filemanager.clipboard` ("copy"/"cut"
   then one path per line), so every window shares it.
 - Opening: a folder opens in place; `.exe`/`.com` run through
   `/Userland/Wine/Wine.ELF`, `.msi` as `msiexec.exe /i`, `.bat`/`.cmd` as
   `cmd.exe /c` (a path with a space is passed quoted -- the kernel keeps a
   `"quoted word"` together when it builds a Linux argv); a 32-bit PE asks
-  first, since the shipped Wine has no 32-bit half (Compat_Layers.md §7.4);
+  first, since it runs through Wine's WoW64, slowly (Compat_Layers.md §7.4);
   `*.ELF` is spawned; any other ELF runs through `com.ImplusOS.linuxapp`;
   text and pictures go to the preview pane (there is no editor).
 - Started with a path (that is what `/usr/bin/xdg-open` does for Chromium's

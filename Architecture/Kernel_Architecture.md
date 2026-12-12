@@ -122,6 +122,12 @@ Both architectures use 4-level page tables:
 ### 3.3 Kernel Heap
 
 - Standard allocator interface: `malloc()`, `free()`, `calloc()`, `realloc()`
+- 64 MiB at boot, more regions of 32 MiB (or what one allocation needs) while
+  it runs, as soon as more than half would be in use. The limit is an eighth
+  of the free memory at boot, between 16 MiB and 1 GiB. That whole limit used
+  to be taken at boot, about 860 MiB of an 8 GiB machine for a heap that holds
+  20 to 100 MiB; file contents in tmpfs, for which it was once needed, have
+  their own pages (VFS_and_FileSystems.md).
 - Sensitive memory variants: `malloc_sensitive()`, `free_sensitive()` (zeroed on free)
 - DMA allocator: `dma_alloc()`, `dma_free()` (physically contiguous, low memory)
 
@@ -159,6 +165,19 @@ Both architectures use 4-level page tables:
   them: marked dead, then a bounded wait for any still on a CPU, whose
   tables are then destroyed later instead. Before, they kept running on the
   new image with the old one's registers.
+- A signal's default action ends the process where the signal is delivered:
+  in the scheduler, as the victim is about to be resumed. It becomes a zombie
+  there, its other threads are marked dead, and the scheduler picks again;
+  closing its descriptors and freeing its memory is left to the next system
+  call of any process (`process_run_pending_teardowns()`), once none of its
+  threads is on a CPU. Only after that can the parent reap it and gets its
+  `SIGCHLD`. A thread computing in user mode gets its signals, and is taken
+  off its CPU when its process has ended, at the next timer interrupt
+  (`process_preempt_from_user_irq*()`); before, one that made no system call
+  could not be killed as long as no other task wanted its CPU. Until 2026-12-12 the victim was dispatched
+  after all and went on running, or back to sleep in the call it was blocked
+  in: either its resources went away under it, or, with the rest of the
+  machine idle, the parent's `wait4()` did not return.
 - Process creation: `process_create_user()`,
   `process_spawn_user_elf()` / `_with_arg()` / `_with_env()`
   (the last one takes a caller-supplied, NULL-terminated `envp` copied out of
@@ -189,7 +208,7 @@ Default: All capabilities granted (`PROCESS_CAP_DEFAULT_MASK`).
 
 ### 4.3 File Descriptors
 
-- Per-process FD table (`OS_CONFIG_FILE_MAX_FD` = 256 by default, range 4–256)
+- Per-process FD table (system-wide kernel table, `OS_CONFIG_FILE_MAX_FD` = 8192 by default: 0–511 for native programs, 1024 and up for Linux-ABI ones, whose own numbers are per process; see `config.h`)
 - Operations: open, read, write, close, seek, stat, pipe, dup/dup2
 - Directory handles: opendir/readdir/closedir
   (`OS_CONFIG_FILE_MAX_DIR_HANDLE` = 256 by default)
@@ -322,7 +341,8 @@ The window manager uses IPC messages for all GUI operations:
 
 - **Ethernet**: Frame construction and parsing
 - **ARP**: Address resolution (request/reply, cache)
-- **IPv4**: Packet routing, fragmentation (basic)
+- **IPv4**: Packet routing, fragmentation (basic), loopback for 127.0.0.0/8 and
+  the machine's own address (`Network_Stack.md` §4.1)
 - **UDP**: Connectionless datagrams, port binding
 - **TCP**: Full connection lifecycle (connect, listen, accept, send, recv, close, state machine)
 - **ICMP**: Echo request/reply (ping)
@@ -478,7 +498,7 @@ All compile-time configuration in `Kernel/include/kernel/config.h`:
 | Macro | Default | Range | Description |
 |---|---|---|---|
 | `OS_CONFIG_PROCESS_MAX_COUNT` | 256 | 1–256 | Max concurrent processes |
-| `OS_CONFIG_FILE_MAX_FD` | 256 | 4–256 | Max file descriptors per process |
+| `OS_CONFIG_FILE_MAX_FD` | 8192 | 4–16384 | File descriptors, system-wide (512–1023 are sockets) |
 | `OS_CONFIG_FILE_MAX_DIR_HANDLE` | 256 | 4–256 | Max directory handles per process |
 | `OS_CONFIG_SMP_MAX_CPUS` | 16 | — | Max CPU cores |
 | `OS_CONFIG_SMP_ENABLED` | 1 | — | Enable SMP |
