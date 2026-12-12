@@ -58,10 +58,10 @@ $ ld-linux-x86-64.so.2 --library-path <stage>/usr/lib/x86_64-linux-gnu \
 | `Userland/Application/com.ImplusOS.windowmanager/Resource/Apps/apps.list` | 変更 | `GTK3 Demo` を追加（`APP_DIRS` 自動 glob なので Makefile 改修不要） |
 | `Userland/Application/com.ImplusOS.waylandcompositor/{Compositor.h,Wayland.c,Compositor.c}` | 変更/新規（G3） | WM 非依存の Wayland 表示サーバ本体 |
 | `Userland/Application/com.ImplusOS.waylandcompositor/Tests/` | 新規（G3） | ホスト側ハーネス（実 GTK3 バイナリで回帰） |
-| `Kernel/Core/syscall/{Syscall_Main.h,Syscall_Dispatch.c,Syscall_File.c,Syscall_File.h}` | 変更（G3） | `SYSCALL_MEMFD_FROM_SHM`(273)：共有メモリ → memfd（`wl_keyboard.keymap` の fd 送出） |
+| `Kernel/Source/Core/syscall/{Syscall_Main.h,Syscall_Dispatch.c,Syscall_File.c,Syscall_File.h}` | 変更（G3） | `SYSCALL_MEMFD_FROM_SHM`(273)：共有メモリ → memfd（`wl_keyboard.keymap` の fd 送出） |
 | `Userland/{Source/Syscalls.c,API/Source/Memory.h}`, `libc/I_libc/.../sys/syscalls.h` | 変更（G3） | `os_memfd_from_shm()` ラッパ |
 | `Userland/Application/com.ImplusOS.gtk3demo/Start.c` | 変更（G3） | ソケット待ち合わせ、compositor の再利用、クライアント／モードを引数で選択 |
-| `Kernel/Core/process/ProcessManager_Create.c` | 変更 | 外来 Linux ABI の既定 envp（`glibc_envp`）に `HOME` / `XDG_*` / `GDK_BACKEND=wayland,x11` / `GSETTINGS_SCHEMA_DIR` / `GSETTINGS_BACKEND=memory` / `FONTCONFIG_*` を追加。ネイティブ経路は不変、Chromium にも無害（GDK_BACKEND は Ozone が無視）。**2026-09-29**: カーネルは POSIX 汎用既定のみ残し、GTK/XDG 等のアプリ固有項目は `Userland/API/Source/LinuxEnv.c`（`linux_env_add_desktop()`）へ移設、`gtk3demo` が `process_spawn_with_env()` で渡す |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | 変更 | 外来 Linux ABI の既定 envp（`glibc_envp`）に `HOME` / `XDG_*` / `GDK_BACKEND=wayland,x11` / `GSETTINGS_SCHEMA_DIR` / `GSETTINGS_BACKEND=memory` / `FONTCONFIG_*` を追加。ネイティブ経路は不変、Chromium にも無害（GDK_BACKEND は Ozone が無視）。**2026-09-29**: カーネルは POSIX 汎用既定のみ残し、GTK/XDG 等のアプリ固有項目は `Userland/API/Source/LinuxEnv.c`（`linux_env_add_desktop()`）へ移設、`gtk3demo` が `process_spawn_with_env()` で渡す |
 
 ### `stage-gtkdata.sh` が STAGE_DIR に置くもの
 
@@ -362,13 +362,13 @@ GSList *(*get_formats)(void) = dlsym(h, "gdk_pixbuf_get_formats");
 - glibc 動的リンク基盤: [`TODO_glibc_Port.md`](TODO_glibc_Port.md)（実装ログ §11 セッション1–15）
 - カーネル Linux ABI 拡充: [`TODO_Chromium_LinuxABI.md`](TODO_Chromium_LinuxABI.md)
 - vendoring 機構: `Vendor/LinuxRuntime/README.md`, `resolve.sh`, `stage.sh`, `stage-gtkdata.sh`
-- 外来 ABI 既定 envp: `Kernel/Core/process/ProcessManager_Create.c`（POSIX 汎用のみ）＋
+- 外来 ABI 既定 envp: `Kernel/Source/Core/process/ProcessManager_Create.c`（POSIX 汎用のみ）＋
   アプリケーション固有 env: `*/Environment/*.env` のデータファイル（`/etc/ImplusOS/linux-env/`
   に集約）。`Userland/API/Source/LinuxEnv.c` はその汎用ローダーで、`xsession_run()` /
   `process_spawn_with_env()` で渡す
 - ランチャ雛形: `Userland/Application/{Doom,Chromium}/Start.c`
 - ネイティブ・コンポジタ（ブリッジ先）: `Userland/Application/com.ImplusOS.windowmanager/`
-- AF_UNIX: `Kernel/IPC/UnixSocket.c`
+- AF_UNIX: `Kernel/Source/IPC/UnixSocket.c`
 
 ## Interactive move and resize (done)
 

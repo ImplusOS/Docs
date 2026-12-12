@@ -9,21 +9,21 @@ The userland POSIX layer lives in libc, `libc/I_libc/Source/src/posix.c`.*
 It is easy to conflate these — they solve different problems at different
 layers:
 
-| | `Kernel/Compat/` | `libc/I_libc/Source/src/posix.c` |
+| | `Kernel/Source/Compat/` | `libc/I_libc/Source/src/posix.c` |
 |---|---|---|
 | **Runs in** | Ring 0 (kernel) | Ring 3 (linked into each process) |
 | **Translates** | A foreign **syscall-number ABI** (which syscall number means what, how arguments are packed) into calls against ImplusOS's real kernel subsystems | ImplusOS's **native syscall API** into POSIX libc entry points (`open`, `read`, `fork`, `socket`, `pthread_*`, ...) |
 | **Chosen by** | `ELF_Loader.c` detecting `EI_OSABI == ELFOSABI_LINUX` in the binary being executed, once, at `exec()` time | Whatever the linked userland binary was compiled against |
-| **Example** | `Kernel/Compat/Linux/Syscall_LinuxCompat.c` — Linux's `SYS_read`/`SYS_openat`/... numbers | `libc/I_libc/Source/src/posix.c` — `open()` calling `file_open()` |
+| **Example** | `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` — Linux's `SYS_read`/`SYS_openat`/... numbers | `libc/I_libc/Source/src/posix.c` — `open()` calling `file_open()` |
 
 A Linux-ABI binary running on ImplusOS uses **only** the left column: its own
 libc already speaks raw Linux syscall numbers, so ImplusOS intercepts those
 numbers directly in the kernel. A native ImplusOS binary linked against a
 POSIX-flavored libc uses **only** the right column: its libc calls ImplusOS's
-own native syscalls, which never go through `Kernel/Compat/` at all. The two
+own native syscalls, which never go through `Kernel/Source/Compat/` at all. The two
 layers do not call each other and do not need to agree on anything.
 
-This document covers `Kernel/Compat/` only.
+This document covers `Kernel/Source/Compat/` only.
 
 ## 2. Why a registry instead of a hardcoded `if`
 
@@ -39,7 +39,7 @@ if (process_get_current_abi_mode() == PROCESS_ABI_LINUX) {
 
 — meaning the one general-purpose syscall dispatcher had to know Linux exists
 by name, forward-declare its entry point ad hoc, and would need a second
-hardcoded `if` for every future compat layer. `Kernel/Compat/compat_registry.c`
+hardcoded `if` for every future compat layer. `Kernel/Source/Compat/compat_registry.c`
 replaces this with a small lookup table `Syscall_Dispatch.c` queries generically:
 
 ```c
@@ -68,7 +68,7 @@ Kernel/Source/Compat/
 ```
 
 ```c
-/* Kernel/Compat/compat_types.h */
+/* Kernel/Source/Compat/compat_types.h */
 typedef uint8_t process_abi_t;
 
 typedef uint64_t (*compat_dispatch_fn_t)(uint64_t saved_rsp, uint64_t num,
@@ -86,7 +86,7 @@ typedef struct {
 A layer registers a `static const compat_layer_t` describing itself:
 
 ```c
-/* Kernel/Compat/Linux/Syscall_LinuxCompat.c */
+/* Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c */
 static const compat_layer_t g_linux_compat_layer = {
     .abi = PROCESS_ABI_LINUX,
     .name = "Linux",
@@ -100,7 +100,7 @@ void linux_compat_layer_register(void)
 ```
 
 and something calls that registration function once, early in boot —
-`Kernel/Core/syscall/Syscall_Init.c`'s `syscall_init()`:
+`Kernel/Source/Core/syscall/Syscall_Init.c`'s `syscall_init()`:
 
 ```c
 void syscall_init(void) {
@@ -112,11 +112,11 @@ void syscall_init(void) {
 
 ## 4. Adding a new compat layer
 
-1. Create `Kernel/Compat/<Name>/` with your syscall table, following
-   `Kernel/Compat/Linux/Syscall_LinuxCompat.c`'s shape (it can be as large or
+1. Create `Kernel/Source/Compat/<Name>/` with your syscall table, following
+   `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c`'s shape (it can be as large or
    as small as the ABI needs — the registry doesn't care about size, only
    about the `compat_dispatch_fn_t` signature).
-2. Give `Kernel/Core/process/ProcessScheduler.h` a new `PROCESS_ABI_<NAME>`
+2. Give `Kernel/Source/Core/process/ProcessScheduler.h` a new `PROCESS_ABI_<NAME>`
    value (a plain `uint8_t` constant, matching the existing
    `PROCESS_ABI_IMPLUS`/`PROCESS_ABI_LINUX`).
 3. Teach `ELF_Loader.c` to detect the new ABI at `exec()` time (however that

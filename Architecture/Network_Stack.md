@@ -6,7 +6,7 @@ moved to userland, §6; post phase P5 of `Docs/Others/TODO_OS_Refactor.md`).*
 ## 1. Layers and where they live
 
 ```
-Kernel/Network/
+Kernel/Source/Network/
 ├── ethernet/Ethernet.c   -- frame tx/rx, ethertype dispatch to registered handlers
 ├── arp/ARP.c              -- address resolution, depends on Ethernet
 ├── ipv4.c                 -- IP layer, depends on Ethernet + ARP
@@ -20,7 +20,7 @@ Address configuration is not in the kernel: the stack starts on the static
 `OS_CONFIG_NET_IPV4_*` address, and the DHCP client is the userland service
 `com.ImplusOS.dhcpclient` (§6).
 
-`network_stack_init()` (`Kernel/Network/network_main.c`) brings these up in
+`network_stack_init()` (`Kernel/Source/Network/network_main.c`) brings these up in
 strict dependency order:
 
 ```c
@@ -49,7 +49,7 @@ migration — the approach that worked well for FAT32/ISO9660/exFAT — isn't
 available here). The approach actually taken is a **hybrid**, decided with
 the project owner mid-implementation:
 
-`Kernel/Drivers/Module/NetworkBuiltinDrivers.c` registers each layer into
+`Kernel/Source/Drivers/Module/NetworkBuiltinDrivers.c` registers each layer into
 `DeviceRegistry` under `DEVICE_TYPE_NET_PROTOCOL`, by its own name
 (`"Ethernet_Driver"`, `"ARP_Driver"`, ...), with a **real, callable vtable**
 built from that layer's actual public API — not a placeholder:
@@ -106,7 +106,7 @@ and so on). Converting even the lowest layer
 1. Ethernet.c itself becoming `-fPIC`, redirecting every kernel-resident call
    it makes (`memcpy`, `timer_ticks()`, the NIC-manager calls, ...) through
    the `driver_binary_t` vtable — the same macro-redirection pattern
-   `Kernel/Drivers/FileSystem/FAT32/FAT32_Main.c` already uses under
+   `Kernel/Source/Drivers/FileSystem/FAT32/FAT32_Main.c` already uses under
    `#ifdef IMPLUS_DRIVER_MODULE`.
 2. Every caller of `ethernet_send()`/`ethernet_init()`/etc. (`ARP.c`,
    `ipv4.c`) switching from an extern declaration to a
@@ -190,7 +190,7 @@ backlog of 5 never had more than 5 clients.
 
 ## 5. Sockets: who may use one
 
-`Kernel/Core/syscall/Syscall_Socket.c` holds the AF_INET socket table
+`Kernel/Source/Core/syscall/Syscall_Socket.c` holds the AF_INET socket table
 (1024 slots; see `Syscall_Socket.h` for the two descriptor ranges). A socket
 is not owned by one process. It records the set of processes holding a
 descriptor for it (`kernel_socket_t.holders`, one bit per pid), and any of

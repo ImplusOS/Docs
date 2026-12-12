@@ -60,8 +60,8 @@ Doom はただの GLX クライアントとして起動する。
 | `Userland/Application/Doom/Resource/fetch-wad.sh` | 新規 | DOOM シェアウェア IWAD を取得（md5/size/マジック検証）。 |
 | `Userland/Application/Doom/Makefile` | 変更 | `all:` に `wad` ターゲット追加（初回のみ自動取得、失敗しても継続）。 |
 | `Userland/Application/Doom/.gitignore` | 新規 | `doom1.wad` / `soundfont.sf2` を非コミット。 |
-| `Kernel/Core/process/ProcessManager_Create.c` | 変更 | (a) 外来 ELF spawn 時、子プロセスの cwd を実行体のあるディレクトリに設定（`IdentifyVersion()` の `access("./doom1.wad")` 対策）。(b) `glibc_envp` に `LIBGL_ALWAYS_SOFTWARE=1` `GALLIUM_DRIVER=llvmpipe` `XKB_CONFIG_ROOT=/usr/share/X11/xkb` `DOOMWADDIR=/Userland/Doom/Resource` `SOUNDFONT=/Userland/Doom/Resource/soundfont.sf2` を追加。 |
-| `Kernel/IPC/UnixSocket.c` | 変更（1 行） | 先行の未コミット編集に `EPOLL*/POLL*` というコメント内 `*/` があり早期クローズしてビルド不能だったのを修正（`EPOLL / POLL`）。方法A とは独立の既存バグ。 |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | 変更 | (a) 外来 ELF spawn 時、子プロセスの cwd を実行体のあるディレクトリに設定（`IdentifyVersion()` の `access("./doom1.wad")` 対策）。(b) `glibc_envp` に `LIBGL_ALWAYS_SOFTWARE=1` `GALLIUM_DRIVER=llvmpipe` `XKB_CONFIG_ROOT=/usr/share/X11/xkb` `DOOMWADDIR=/Userland/Doom/Resource` `SOUNDFONT=/Userland/Doom/Resource/soundfont.sf2` を追加。 |
+| `Kernel/Source/IPC/UnixSocket.c` | 変更（1 行） | 先行の未コミット編集に `EPOLL*/POLL*` というコメント内 `*/` があり早期クローズしてビルド不能だったのを修正（`EPOLL / POLL`）。方法A とは独立の既存バグ。 |
 
 > **2026-09-29 の移設（以降の `glibc_envp` 記述すべてに適用）**: アプリケーション固有の
 > env（`LIBGL_ALWAYS_SOFTWARE` `GALLIUM_DRIVER` `XKB_CONFIG_ROOT` `DOOMWADDIR`
@@ -118,23 +118,23 @@ linuxxdoom  --glXSwapBuffers-->  libGL(glvnd) --> libGLX_mesa --> libgallium(llv
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Core/vfs/TmpFS.c` | フラット名前空間を `/dev/shm` に加え `/tmp` `/run` でも受理（`tmpfs_path_ok`）。`mkdir` は tmpfs 配下なら成功（ディレクトリは暗黙）。`opendir`/`readdir` を任意サブディレクトリ対応（直下の子だけ列挙）。`TMPFS_MAX_FILES` 64→256。 |
-| `Kernel/Core/kernel_main.c` | `vfs_mount("/tmp",...)` / `vfs_mount("/run",...)`。`drm_kms_init()`。 |
-| `Kernel/include/kernel/interfaces/vfs_types.h` | `vfs_driver_t` に任意フック `dev_ioctl` / `dev_read` / `dev_poll` / `dev_mmap` を追加（既存 FS 無影響）。 |
-| `Kernel/Core/vfs/VFS.c` / `VFS.h` | `vfs_file_is_chardev` + `vfs_dev_{ioctl,read,poll,mmap}` ラッパ。 |
-| `Kernel/Core/vfs/DevFS.c` | ノード追加: `/dev/dri/card0`・`/dev/dri/renderD128`・`/dev/input/event0`・`/dev/input/event1`。`dev_*` フック実装（DRM は `drm_kms_*`、evdev は `evdev_*` に委譲、read は user バウンス）。close で `drm_kms_close()`。 |
-| `Kernel/Core/drm/DRM_Kms.c` / `.h`（新規） | 実 Linux DRM/KMS。`_IOC` デコード + `drm_mode.h` レイアウト。VERSION / GET_CAP / SET_CLIENT_CAP / GETRESOURCES(2パス) / GETCONNECTOR(+modeinfo) / GETENCODER / GET・SETCRTC / CREATE・MAP・DESTROY_DUMB / ADDFB・ADDFB2・RMFB・GETFB / PAGE_FLIP(+flip-complete イベント) / DIRTYFB / GETPLANERES・GETPLANE / OBJ_GETPROPERTIES / ATOMIC→`-EOPNOTSUPP`（legacy 強制）/ GEM_CLOSE。dumb BO は `pmm_alloc_pages`、`PAGE_FLIP`/`DIRTYFB`/`SETCRTC` で `display_get_framebuffer()` へブリット + `display_present()`。read で `drm_event_vblank` を排出。 |
-| `Kernel/Core/syscall/Syscall_File.c` / `.h` | `used==1` fd で driver が `dev_read`/`dev_poll` を持てばそちらへ。`syscall_file_is_chardev` / `syscall_file_ioctl` / `syscall_file_dev_mmap` を追加。 |
-| `Kernel/Compat/Linux/Syscall_LinuxCompat.c` | `syscall_ioctl_ex`: chardev fd を `syscall_file_ioctl` へ（`arg==0` ガードより前）。`linux_mmap`: chardev fd を `syscall_file_dev_mmap` へ。 |
-| `Kernel/Core/process/ProcessManager_Create.c` | 外来 ELF spawn 時の子 cwd = 実行体ディレクトリ。`glibc_envp` に `LIBGL_ALWAYS_SOFTWARE` / `GALLIUM_DRIVER=llvmpipe` / `XKB_CONFIG_ROOT` / `DOOMWADDIR` / `SOUNDFONT`。 |
-| `Kernel/Drivers/Module/Evdev_Client.c` | `evdev_ioctl` を stub から実装（`EVIOCGVERSION`/`EVIOCGID`/`EVIOCGNAME`/`EVIOCGPHYS`/`EVIOCGPROP`/`EVIOCGBIT(0/KEY/REL)`/`EVIOCGKEY・LED・SW`/`EVIOCGABS`/`EVIOCGRAB`/`EVIOCSCLOCKID`）。dev0=キーボード, dev1=相対ポインタ。 |
+| `Kernel/Source/Core/vfs/TmpFS.c` | フラット名前空間を `/dev/shm` に加え `/tmp` `/run` でも受理（`tmpfs_path_ok`）。`mkdir` は tmpfs 配下なら成功（ディレクトリは暗黙）。`opendir`/`readdir` を任意サブディレクトリ対応（直下の子だけ列挙）。`TMPFS_MAX_FILES` 64→256。 |
+| `Kernel/Source/Core/kernel_main.c` | `vfs_mount("/tmp",...)` / `vfs_mount("/run",...)`。`drm_kms_init()`。 |
+| `Kernel/Source/include/kernel/interfaces/vfs_types.h` | `vfs_driver_t` に任意フック `dev_ioctl` / `dev_read` / `dev_poll` / `dev_mmap` を追加（既存 FS 無影響）。 |
+| `Kernel/Source/Core/vfs/VFS.c` / `VFS.h` | `vfs_file_is_chardev` + `vfs_dev_{ioctl,read,poll,mmap}` ラッパ。 |
+| `Kernel/Source/Core/vfs/DevFS.c` | ノード追加: `/dev/dri/card0`・`/dev/dri/renderD128`・`/dev/input/event0`・`/dev/input/event1`。`dev_*` フック実装（DRM は `drm_kms_*`、evdev は `evdev_*` に委譲、read は user バウンス）。close で `drm_kms_close()`。 |
+| `Kernel/Source/Core/drm/DRM_Kms.c` / `.h`（新規） | 実 Linux DRM/KMS。`_IOC` デコード + `drm_mode.h` レイアウト。VERSION / GET_CAP / SET_CLIENT_CAP / GETRESOURCES(2パス) / GETCONNECTOR(+modeinfo) / GETENCODER / GET・SETCRTC / CREATE・MAP・DESTROY_DUMB / ADDFB・ADDFB2・RMFB・GETFB / PAGE_FLIP(+flip-complete イベント) / DIRTYFB / GETPLANERES・GETPLANE / OBJ_GETPROPERTIES / ATOMIC→`-EOPNOTSUPP`（legacy 強制）/ GEM_CLOSE。dumb BO は `pmm_alloc_pages`、`PAGE_FLIP`/`DIRTYFB`/`SETCRTC` で `display_get_framebuffer()` へブリット + `display_present()`。read で `drm_event_vblank` を排出。 |
+| `Kernel/Source/Core/syscall/Syscall_File.c` / `.h` | `used==1` fd で driver が `dev_read`/`dev_poll` を持てばそちらへ。`syscall_file_is_chardev` / `syscall_file_ioctl` / `syscall_file_dev_mmap` を追加。 |
+| `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` | `syscall_ioctl_ex`: chardev fd を `syscall_file_ioctl` へ（`arg==0` ガードより前）。`linux_mmap`: chardev fd を `syscall_file_dev_mmap` へ。 |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | 外来 ELF spawn 時の子 cwd = 実行体ディレクトリ。`glibc_envp` に `LIBGL_ALWAYS_SOFTWARE` / `GALLIUM_DRIVER=llvmpipe` / `XKB_CONFIG_ROOT` / `DOOMWADDIR` / `SOUNDFONT`。 |
+| `Kernel/Source/Drivers/Module/Evdev_Client.c` | `evdev_ioctl` を stub から実装（`EVIOCGVERSION`/`EVIOCGID`/`EVIOCGNAME`/`EVIOCGPHYS`/`EVIOCGPROP`/`EVIOCGBIT(0/KEY/REL)`/`EVIOCGKEY・LED・SW`/`EVIOCGABS`/`EVIOCGRAB`/`EVIOCSCLOCKID`）。dev0=キーボード, dev1=相対ポインタ。 |
 | `Vendor/LinuxRuntime/packages.seed.txt` ほか | `xserver-xorg-input-evdev` 追加（lock 173 pkg / closure 179 soname / 未解決 0）。`stage-xorg.sh` が `evdev_drv.so` 同梱 + `xorg.conf` に InputDevice(kbd0/mouse0→/dev/input/event0,1) 追加。 |
 
 **未検証の既知リスク（QEMU で潰す）**: `drm_kms_mmap` の `process_user_reserve`+`paging_map_user_page` による BO マップ実効性 / dumb BO を `process_user_alloc` でなく物理ページにしたことと Xorg 単一プロセス前提の整合 / `drm_kms_read` が user ポインタ前提（`linux_read` は user ポインタを直接渡す = OK のはず）/ TmpFS フラット名前空間で X のロックファイル生成 / evdev bitmap の網羅性 / llvmpipe JIT の `PROT_EXEC`（`syscall_vm_mprotect` は EXEC 対応済み）。
 
 ### M1. `/tmp` と `/run` を tmpfs に  — 実装済み
 
-**現状**: `TmpFS` は `/dev/shm` のみ（`Kernel/Core/vfs/TmpFS.c` `TMPFS_PREFIX`）。
+**現状**: `TmpFS` は `/dev/shm` のみ（`Kernel/Source/Core/vfs/TmpFS.c` `TMPFS_PREFIX`）。
 `/tmp` はどの FS にもマウントされていない。`glibc_envp` は `HOME=/tmp`
 `XDG_RUNTIME_DIR=/tmp` を指しているが実体が無い。
 **X の UNIX ソケットパス `/tmp/.X11-unix/X0` は libX11/Xserver にコンパイル時固定**で、
@@ -147,16 +147,16 @@ linuxxdoom  --glXSwapBuffers-->  libGL(glvnd) --> libGLX_mesa --> libgallium(llv
   現状 `tmpfs_vfs_mkdir` の有無・ネストパス対応を確認。上限（`TMPFS_MAX_FILES 64` /
   `TMPFS_PATH_MAX 256`）を X 用に引き上げ。
 - AF_UNIX 抽象名前空間（`@/tmp/.X11-unix/X0`、先頭 `\0`）対応があれば socket ファイル
-  実体無しでも可。`Kernel/IPC/UnixSocket.c` の bind/connect はパス文字列比較なので
+  実体無しでも可。`Kernel/Source/IPC/UnixSocket.c` の bind/connect はパス文字列比較なので
   抽象アドレス（NUL 始まり、長さ指定）を扱えるよう小改修すれば M1 の FS 部分を回避可。
 
 **確認**: `Xorg` 起動ログに `unix:/tmp/.X11-unix/X0` の bind 成功、`ls /tmp/.X11-unix`。
 
 ### M2. `/dev/dri/card0` キャラクタデバイス + fd ルーティング
 
-**現状**: `Kernel/Core/drm/DRM_Client.c` は `SYSCALL_DRM_*`（206–210）という
+**現状**: `Kernel/Source/Core/drm/DRM_Client.c` は `SYSCALL_DRM_*`（206–210）という
 **ImplusOS ネイティブ syscall 専用**で、fd base は偽の `0x6000`。`open("/dev/dri/card0")`
-からは到達不能。`DevFS`（`Kernel/Core/vfs/DevFS.c`）は `null/zero/full/urandom/random/tty`
+からは到達不能。`DevFS`（`Kernel/Source/Core/vfs/DevFS.c`）は `null/zero/full/urandom/random/tty`
 のみ。`vfs_driver_t` に `ioctl`/`mmap` フックが無い。Linux 互換層
 （`Syscall_LinuxCompat.c` `syscall_ioctl_ex`）は TTY ioctl だけ。
 
@@ -185,7 +185,7 @@ linuxxdoom  --glXSwapBuffers-->  libGL(glvnd) --> libGLX_mesa --> libgallium(llv
 - 構造体レイアウトが実物と不一致（`drm_mode_get_connector` / `drm_mode_modeinfo` /
   `drm_mode_card_res` …）。
 
-**作業**: `Kernel/Core/drm/DRM_Kms.c`（新規、`DRM_Client.c` は削除か native 専用に隔離）。
+**作業**: `Kernel/Source/Core/drm/DRM_Kms.c`（新規、`DRM_Client.c` は削除か native 専用に隔離）。
 `<drm/drm.h>` `<drm/drm_mode.h>` のレイアウトに正確に合わせる。`_IOC` の
 dir/type/nr/size を自前デコード。既存の `display_get_framebuffer()` へのブリットは流用。
 
@@ -235,7 +235,7 @@ fd の `read()`（`drmHandleEvent` が `PAGE_FLIP_EVENT` 完了を待つ）: `dr
 
 ### M5.（P5 用）`/dev/input/event*` を Xorg に
 
-`Kernel/Drivers/Module/Evdev_Client.c` に evdev リングは既にある（`SYSCALL_EVDEV_*`、
+`Kernel/Source/Drivers/Module/Evdev_Client.c` に evdev リングは既にある（`SYSCALL_EVDEV_*`、
 fd base `0x7000`、キーボード=dev0 / マウス=dev1）。M2 と同じ要領で
 `/dev/input/event0` `/dev/input/event1` を `DevFS` に追加し `read`/`ioctl`（`EVIOCGBIT`
 `EVIOCGABS` `EVIOCGNAME` `EVIOCGID` 等）を `evdev_ioctl` に委譲。
@@ -399,7 +399,7 @@ libEGL 追加が無影響だったのも、EGL 到達前にここで死んでい
   行けば、方法A の非 GL 部分（M1〜M5＋Xtrans）は全て健全と確定する。そのうえで A か B を選ぶ。
 - 参考: この経路とは別に判明した ImplusOS 側の実バグ = 「dlopen したモジュールの**遅延 PLT
   fixup が壊れていて未解決シンボル名すら出力前に落ちる**」（6〜9回目）。`LD_BIND_NOW=1` で
-  回避中だが、`Kernel/Core/elf` / interp 受け渡し / `Syscall_LinuxCompat` の
+  回避中だが、`Kernel/Source/Core/elf` / interp 受け渡し / `Syscall_LinuxCompat` の
   `mmap`/`mprotect`(GOT の RELRO 化含む) 周辺として別途要調査。
 
 **対処（このコミットで適用済み・イメージ再ビルド済み）**:
@@ -543,12 +543,12 @@ X は仮想コアキーボードを**必ず**作り、その keymap は `xkbcomp
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Core/vfs/TmpFS.c` | `TMPFS_PREFIXES` に `/var` を追加。ディスクレス Linux と同じく read-only ISO 上で書込可能な `/var` を用意（ディレクトリはフラット名前空間なので `mkdir` 不要） |
-| `Kernel/Core/vfs/VFS_Pseudo.c` | 疑似 FS テーブルに `{ "/var", tmpfs }` を追加 |
-| `Kernel/Core/vfs/VFS.c` / `.h` | `vfs_dir_is_writable(path)` を新設。`vfs_opendir()` と同じ候補順で解決し、そのドライバが `creat` を持つかで判定 |
-| `Kernel/Compat/Linux/Syscall_LinuxCompat.c` | `syscall_access()`: ディレクトリの `W_OK` を `vfs_dir_is_writable()` の結果で答える（一律 EACCES を撤廃） |
+| `Kernel/Source/Core/vfs/TmpFS.c` | `TMPFS_PREFIXES` に `/var` を追加。ディスクレス Linux と同じく read-only ISO 上で書込可能な `/var` を用意（ディレクトリはフラット名前空間なので `mkdir` 不要） |
+| `Kernel/Source/Core/vfs/VFS_Pseudo.c` | 疑似 FS テーブルに `{ "/var", tmpfs }` を追加 |
+| `Kernel/Source/Core/vfs/VFS.c` / `.h` | `vfs_dir_is_writable(path)` を新設。`vfs_opendir()` と同じ候補順で解決し、そのドライバが `creat` を持つかで判定 |
+| `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` | `syscall_access()`: ディレクトリの `W_OK` を `vfs_dir_is_writable()` の結果で答える（一律 EACCES を撤廃） |
 | `Makefile` | `STAGE_POSIX_BIN` マクロを新設し `image_livecd` / `install_payload` に適用 → `/bin/busybox` と **`/bin/sh`**（BusyBox 実体コピー、ash は `argv[0]=="sh"` で起動） |
-| `Kernel/Compat/Linux/Syscall_LinuxCompat.c` | `[lxproc]` トレース: `pipe`/`pipe2`/`clone`/`fork`/`vfork`/`execve`/`dup2`/`dup3`/`setitimer`/`wait4` が**失敗した時だけ**シリアルに syscall 番号と戻り値を出す。`Popen()` が NULL を返す原因を推測でなく特定するため（成功時は無音） |
+| `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` | `[lxproc]` トレース: `pipe`/`pipe2`/`clone`/`fork`/`vfork`/`execve`/`dup2`/`dup3`/`setitimer`/`wait4` が**失敗した時だけ**シリアルに syscall 番号と戻り値を出す。`Popen()` が NULL を返す原因を推測でなく特定するため（成功時は無音） |
 
 ISO 検証済み: `/bin/sh` `/bin/busybox`（各 1131168 B）、`/usr/bin/xkbcomp`、
 `/usr/share/X11/xkb/{rules,keycodes,types,compat,symbols,geometry}`。
@@ -597,7 +597,7 @@ INLINE_SYSCALL_CALL (clone, flags, 0 /* stack */, NULL, ctid, 0);
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Compat/Linux/Syscall_LinuxCompat.c` | `LINUX_CLONE_VM` を定義。`linux_clone()` の先頭で `(flags & (CLONE_VM\|CLONE_THREAD)) == 0` なら **fork 経路**として `process_fork()` へ。`CLONE_PARENT_SETTID` は親のアドレス空間なので実施。`stack == 0 → EINVAL` はスレッド経路専用に降格 |
+| `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` | `LINUX_CLONE_VM` を定義。`linux_clone()` の先頭で `(flags & (CLONE_VM\|CLONE_THREAD)) == 0` なら **fork 経路**として `process_fork()` へ。`CLONE_PARENT_SETTID` は親のアドレス空間なので実施。`stack == 0 → EINVAL` はスレッド経路専用に降格 |
 | 同上 | `linux_clone()` に `should_switch` 出力引数を追加し、`case LINUX_SYS_CLONE` が fork 成功時に `request_switch = 1`（`SYS_fork` 経路と同じ挙動。ファイル内の `linux_epoll_wait` 等と同じパターン） |
 
 `process_fork()` 自体は完全実装だった（`process_clone_address_space()` でアドレス空間を
@@ -612,7 +612,7 @@ INLINE_SYSCALL_CALL (clone, flags, 0 /* stack */, NULL, ctid, 0);
 
 ### 次に予測される壁: fork 後の fd 継承（未着手）
 
-`Kernel/Core/syscall/Syscall_File.c` の fd テーブルは
+`Kernel/Source/Core/syscall/Syscall_File.c` の fd テーブルは
 **`g_files[FILE_MAX_FD]` というシステム全体で 1 本のグローバル配列**で、各スロットが
 `owner_pid` を 1 つだけ持つ（`fd_is_owned_by_current_process()`）。
 つまり **fd 番号はシステム全体で一意**であり、`process_fork()` は fd テーブルを
@@ -674,7 +674,7 @@ Reading screen...
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Core/process/ProcessManager_Create.c` | `glibc_envp` に **`DISPLAY=:0`** を追加（＋なぜ必須かをコメント化） |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | `glibc_envp` に **`DISPLAY=:0`** を追加（＋なぜ必須かをコメント化） |
 | `Userland/Application/Doom/Start.c` | 誤ったコメントを訂正（envp はカーネル側 `glibc_envp` が組み立てる旨も明記） |
 
 ※現状（2026-09-29）: `glibc_envp` は汎用既定のみに縮小し、`DISPLAY=:0` は
@@ -716,8 +716,8 @@ X は fatal も出していない（`(EE)` も backtrace も無し）。
 
 | 箇所 | 症状 |
 |---|---|
-| `Kernel/Drivers/Module/Evdev_Client.c` `evdev_read()` | リングが空のとき **`0` を返していた**。キャラクタデバイスの `read()` が返す 0 は **EOF** であり、`xf86-input-evdev` はこれを「デバイスが抜かれた」と解釈してデバイスを無効化する。Linux の evdev は空なら `-EAGAIN`（またはブロック）。 |
-| `Kernel/Core/vfs/DevFS.c` `devfs_vfs_dev_poll()` | `/dev/input/event*` に対し **無条件で POLLIN を返していた**（コメント自身が「evdev に poll 入口が無いので readable と報告して read に丸投げ」と認めている）。上のバグと組み合わさると「readable と言われる → 読む → EOF」を延々繰り返す。X の `WaitForSomething` と入力スレッドはどちらもこの形の select/poll ループ。 |
+| `Kernel/Source/Drivers/Module/Evdev_Client.c` `evdev_read()` | リングが空のとき **`0` を返していた**。キャラクタデバイスの `read()` が返す 0 は **EOF** であり、`xf86-input-evdev` はこれを「デバイスが抜かれた」と解釈してデバイスを無効化する。Linux の evdev は空なら `-EAGAIN`（またはブロック）。 |
+| `Kernel/Source/Core/vfs/DevFS.c` `devfs_vfs_dev_poll()` | `/dev/input/event*` に対し **無条件で POLLIN を返していた**（コメント自身が「evdev に poll 入口が無いので readable と報告して read に丸投げ」と認めている）。上のバグと組み合わさると「readable と言われる → 読む → EOF」を延々繰り返す。X の `WaitForSomething` と入力スレッドはどちらもこの形の select/poll ループ。 |
 
 ### 対処（このコミット。`make kernel` / `make image_livecd` 通過）
 
@@ -792,9 +792,9 @@ libxcb は抽象ソケットを先に試すので、Doom の connect は「空�
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Compat/Linux/Syscall_LinuxCompat.c` | `linux_copy_sockaddr_un()` に `addr_len` を渡し、抽象アドレスを Linux 自身の表示規約（`ss` / `/proc/net/unix`）と同じ **`@<name>`** に符号化。無名アドレス（autobind）は `EINVAL` |
-| `Kernel/IPC/UnixSocket.c` | `unix_socket_connect()` は**空名を一切マッチさせない**（bind 失敗のまま listen したソケットが catch-all になるのを防ぐ） |
-| `Kernel/Core/process/ProcessManager_Create.c` | `[fork]` 計測: `process_clone_address_space()` の **rc / 所要 ms / 空き物理メモリ** を fork ごとに 1 行 |
+| `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` | `linux_copy_sockaddr_un()` に `addr_len` を渡し、抽象アドレスを Linux 自身の表示規約（`ss` / `/proc/net/unix`）と同じ **`@<name>`** に符号化。無名アドレス（autobind）は `EINVAL` |
+| `Kernel/Source/IPC/UnixSocket.c` | `unix_socket_connect()` は**空名を一切マッチさせない**（bind 失敗のまま listen したソケットが catch-all になるのを防ぐ） |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | `[fork]` 計測: `process_clone_address_space()` の **rc / 所要 ms / 空き物理メモリ** を fork ごとに 1 行 |
 
 ### 次ブートで確定すること
 
@@ -842,11 +842,11 @@ fork が遅いのではなく、コピーすべき対象が本来の数十倍あ
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Core/memory/FileMap.c` / `.h`（新規） | 遅延ファイルマッピングの登録表（システム全体で 256 件）。`filemap_register` / `filemap_handle_fault` / `filemap_unregister_range` / `filemap_release_pid` / `filemap_clone_for_fork` |
-| `Kernel/Core/syscall/Syscall_File.c` / `.h` | **オープンファイル記述への参照** API: `syscall_file_mmap_acquire` / `_reacquire` / `_read` / `_release`。POSIX 通り、マッピングは fd が閉じられても生き残る（`ld.so` はマップ直後に fd を閉じる）。既存の `kernel_open_file_t.refcount` をそのまま利用 |
-| `Kernel/Compat/Linux/Syscall_LinuxCompat.c` | ファイルバック mmap が `LINUX_MMAP_LAZY_MIN_BYTES`（1 MiB）以上なら、物理ページを確保せず VA を予約して `filemap_register`。閾値未満は実績のある eager 経路のまま（表の件数も抑えられる）。表が満杯／VA 不足なら eager にフォールバック。`munmap` で `filemap_unregister_range` |
-| `Kernel/Arch/x86_64/cpu/IDT_Main.c` | `#PF` ハンドラで `paging_handle_swap_fault()` の**前**に `filemap_handle_fault()` を呼ぶ。swap ハンドラは未マップのユーザページすべてにゼロページを与える catch-all なので、後だと共有オブジェクトの .text が白紙で埋まる |
-| `Kernel/Core/process/ProcessManager_Create.c` | `execve` / プロセス終了で `filemap_release_pid`、`fork` で `filemap_clone_for_fork` |
+| `Kernel/Source/Core/memory/FileMap.c` / `.h`（新規） | 遅延ファイルマッピングの登録表（システム全体で 256 件）。`filemap_register` / `filemap_handle_fault` / `filemap_unregister_range` / `filemap_release_pid` / `filemap_clone_for_fork` |
+| `Kernel/Source/Core/syscall/Syscall_File.c` / `.h` | **オープンファイル記述への参照** API: `syscall_file_mmap_acquire` / `_reacquire` / `_read` / `_release`。POSIX 通り、マッピングは fd が閉じられても生き残る（`ld.so` はマップ直後に fd を閉じる）。既存の `kernel_open_file_t.refcount` をそのまま利用 |
+| `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` | ファイルバック mmap が `LINUX_MMAP_LAZY_MIN_BYTES`（1 MiB）以上なら、物理ページを確保せず VA を予約して `filemap_register`。閾値未満は実績のある eager 経路のまま（表の件数も抑えられる）。表が満杯／VA 不足なら eager にフォールバック。`munmap` で `filemap_unregister_range` |
+| `Kernel/Source/Arch/x86_64/cpu/IDT_Main.c` | `#PF` ハンドラで `paging_handle_swap_fault()` の**前**に `filemap_handle_fault()` を呼ぶ。swap ハンドラは未マップのユーザページすべてにゼロページを与える catch-all なので、後だと共有オブジェクトの .text が白紙で埋まる |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | `execve` / プロセス終了で `filemap_release_pid`、`fork` で `filemap_clone_for_fork` |
 
 **フォルト文脈での I/O の妥当性**（実装前に検証）: `#PF` は割り込みゲート（`0x8E`）＝
 IF クリアで入る。ATA / AHCI プロトコルには `sleep` / `wait_queue` / `schedule` 呼び出しが
@@ -1000,7 +1000,7 @@ M13 は無駄ではない（実際に数 GB の浪費を除去した）が、for
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Arch/x86_64/mmu/Paging_Main.c` | `paging_copy_present_user_range()` の 4 階層すべてを `(PAGE_PRESENT \| PAGE_USER)` で絞る。理由をコメント化 |
+| `Kernel/Source/Arch/x86_64/mmu/Paging_Main.c` | `paging_copy_present_user_range()` の 4 階層すべてを `(PAGE_PRESENT \| PAGE_USER)` で絞る。理由をコメント化 |
 | 同上 | `paging_cow_clone_user_range()`（`KERNEL_COW_FORK` 既定 0 で未使用だが同じ潜在バグ）の 3 階層にも同じ絞りを適用 |
 
 ### 次ブートで見るもの
@@ -1052,8 +1052,8 @@ POSIX では `execve` は捕捉中のシグナルをすべて `SIG_DFL` に戻�
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Core/syscall/Syscall_File.c` / `.h` | `kernel_file_t` に**追加所有者ビットマップ** `extra_owners[]`（`OS_CONFIG_PROCESS_MAX_COUNT` ビット = 全体で 8 KB）。`fd_is_owned_by_current_process()` は `owner_pid` 一致に加えビットも見る。`release_fd_locked_for(fd, pid)` を新設し、**最後の所有者が離したときだけ**実体を解放（`owner_pid` が抜ける場合はビットマップ中の 1 つへ委譲）。`close(2)` / `close_all_for_pid` / CLOEXEC 掃除をすべてこの経路へ。`syscall_file_fork_inherit(parent, child)` を新設 |
-| `Kernel/Core/process/ProcessManager_Create.c` | `process_fork()` から `syscall_file_fork_inherit()` を呼ぶ |
+| `Kernel/Source/Core/syscall/Syscall_File.c` / `.h` | `kernel_file_t` に**追加所有者ビットマップ** `extra_owners[]`（`OS_CONFIG_PROCESS_MAX_COUNT` ビット = 全体で 8 KB）。`fd_is_owned_by_current_process()` は `owner_pid` 一致に加えビットも見る。`release_fd_locked_for(fd, pid)` を新設し、**最後の所有者が離したときだけ**実体を解放（`owner_pid` が抜ける場合はビットマップ中の 1 つへ委譲）。`close(2)` / `close_all_for_pid` / CLOEXEC 掃除をすべてこの経路へ。`syscall_file_fork_inherit(parent, child)` を新設 |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | `process_fork()` から `syscall_file_fork_inherit()` を呼ぶ |
 | 同上 | `process_execve()` でユーザハンドラ（`signal_handlers[] > 1`）を `SIG_DFL` に戻し、`signal_flags`/`sa_mask`/`restorer`/`pending_signals`/altstack をクリア。`SIG_IGN` とブロックマスクは POSIX 通り継承 |
 
 ビットマップは**継承されなかった fd では常に空**なので、fork しない既存の全経路は
@@ -1126,9 +1126,9 @@ if (proc->state != PROCESS_STATE_INIT &&
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Core/process/ProcessManager_Create.c` | 状態チェックに **`PROCESS_STATE_RUNNING` を許可**。このチェックの目的は「裏で片付けられたプロセス」の検出なので、その状態だけを弾くようにした |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | 状態チェックに **`PROCESS_STATE_RUNNING` を許可**。このチェックの目的は「裏で片付けられたプロセス」の検出なので、その状態だけを弾くようにした |
 | 同上 | 残っていた `user-stack-init` の `-1` にもタグを付け、復帰不能点以降の失敗は全て `process_exit_current_with_status(127)` でプロセスを終了（半端に exec されたプロセスをユーザモードへ戻さない） |
-| `Kernel/MemoryManagement/Memory_Main.c` / `.h` | `memory_report_oom()` が**何も出力していなかった**のを修正（先頭 8 回のみ site / 要求サイズ / 空きページ数を出力）。`memory_free_pages()` を新設し `[fork]` と `[execve-fail]` の各トレースに空き物理ページを表示 |
+| `Kernel/Source/MemoryManagement/Memory_Main.c` / `.h` | `memory_report_oom()` が**何も出力していなかった**のを修正（先頭 8 回のみ site / 要求サイズ / 空きページ数を出力）。`memory_free_pages()` を新設し `[fork]` と `[execve-fail]` の各トレースに空き物理ページを表示 |
 | `Userland/Application/Doom/Start.c` | Doom の起動を **userland 起動 15 秒後**に（`XORG_SETTLE_MS` 20000 → 15000）※ユーザ指示 |
 
 ### 反復環境
@@ -1177,13 +1177,13 @@ Errors encountered in stdin; not compiled.
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Compat/Linux/Syscall_LinuxCompat.c` | `linux_syscall_restart()` を新設: `rax` に syscall 番号を書き戻し `rcx`（復帰 RIP）を 2 バイト巻き戻して、次にスケジュールされた時に `syscall` 命令を再実行させる（Linux の `ERESTARTSYS` と同じ手口）。`syscall_entry.asm` は全引数レジスタをこのフレームから復元するので、再実行は同じ引数で走る |
+| `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` | `linux_syscall_restart()` を新設: `rax` に syscall 番号を書き戻し `rcx`（復帰 RIP）を 2 バイト巻き戻して、次にスケジュールされた時に `syscall` 命令を再実行させる（Linux の `ERESTARTSYS` と同じ手口）。`syscall_entry.asm` は全引数レジスタをこのフレームから復元するので、再実行は同じ引数で走る |
 | 同上 | `linux_wait4()`: 子が未終了なら 1 スライス眠ってから**同じ呼び出しをやり直す**（`0` を返さない）。`process_waitpid_ex()` の `-1`（該当する子が無い）は `ECHILD` に写像（従来は `-1` = `EPERM` に化けていた） |
 | 同上 | `linux_waitid()` も同型（`siginfo_t` を書かずに `0` を返していた）。`request_restart` をディスパッチャの末尾で処理 |
-| `Kernel/Core/syscall/Syscall_File.c` | `syscall_file_dup2()`: 差し替え先の所有者判定を `fd_is_owned_by_current_process()` に。スロットの旧所有者集合を保存して新しいバインドへ引き継ぐ（参照カウントはスロット単位なので勘定は正確なまま）。所有していない fd への差し替えは従来どおり拒否 |
+| `Kernel/Source/Core/syscall/Syscall_File.c` | `syscall_file_dup2()`: 差し替え先の所有者判定を `fd_is_owned_by_current_process()` に。スロットの旧所有者集合を保存して新しいバインドへ引き継ぐ（参照カウントはスロット単位なので勘定は正確なまま）。所有していない fd への差し替えは従来どおり拒否 |
 | 同上 | `syscall_pipe_write()`: 満杯なら `syscall_pipe_write_wait()` で読み手が空けるのを待つ（`syscall_pipe_read()` と対称）。`O_NONBLOCK` は `EAGAIN`、読み手全滅は `SIGPIPE`/`EPIPE` |
 | 同上 | `syscall_file_open()`: `O_TRUNC` を実装（`FILE_O_TRUNC 0x0200`、書き込み可かつ既存サイズ != 0 のときだけ `syscall_file_truncate(fd,0)`）|
-| `Kernel/Core/vfs/VFS.c` | `vfs_truncate()` が `fs_driver->truncate` の NULL を見ていなかったのを修正 |
+| `Kernel/Source/Core/vfs/VFS.c` | `vfs_truncate()` が `fs_driver->truncate` の NULL を見ていなかったのを修正 |
 
 ### 補足: 1回目と2回目で症状が違った理由
 
@@ -1510,8 +1510,8 @@ freestanding libc の `sys/epoll.h` の両方）。
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Core/syscall/Syscall_Epoll.h` | `epoll_event_t` を x86_64 で `__attribute__((packed))` に（Linux と同一レイアウト）。他アーキは従来どおり（Linux も x86_64 だけ packed） |
-| `libc/I_libc/include/sys/epoll.h` | `struct epoll_event` に同じ処置。カーネルとネイティブ userland でレイアウトを一致させる |
+| `Kernel/Source/Core/syscall/Syscall_Epoll.h` | `epoll_event_t` を x86_64 で `__attribute__((packed))` に（Linux と同一レイアウト）。他アーキは従来どおり（Linux も x86_64 だけ packed） |
+| `libc/I_libc/Source/include/sys/epoll.h` | `struct epoll_event` に同じ処置。カーネルとネイティブ userland でレイアウトを一致させる |
 
 `sizeof` が 16→12 になるので、`epoll_ctl`/`epoll_wait` のユーザバッファ検証
 （`maxevents * sizeof(epoll_event_t)`）も自動的に正しい値になる。
@@ -1638,9 +1638,9 @@ WM と共存できるようにした（＝「黒画面」の解消）、(b) 起�
 
 | ファイル | 変更 |
 |---|---|
-| `Kernel/Core/drm/DRM_Kms.{c,h}` | `drm_kms_set_mirror(pixels, w, h)` / `drm_kms_mirror_take_dirty()`。mirror 登録中は `blit_fb_to_display()` がパネルではなく登録サーフェスへ書き、`display_present()` を呼ばない。宛先は**物理ページ列**で保持する（blit は flip ioctl を出した Xorg のコンテキストで走る一方、バッファはランチャのものなので、アドレス空間を共有していないため）。`fill_mode()` も mirror サイズを唯一のモードとして広告するので、X は最初からウィンドウと同じ解像度で立ち上がる |
-| `Kernel/Core/syscall/` | `SYSCALL_DISPLAY_KMS_MIRROR` (271) / `SYSCALL_DISPLAY_KMS_MIRROR_DIRTY` (272) / `SYSCALL_UNIX_LISTENING` (270) |
-| `Kernel/IPC/UnixSocket.c` | `unix_socket_path_listening()` — 副作用なしの「誰か listen しているか」問い合わせ |
+| `Kernel/Source/Core/drm/DRM_Kms.{c,h}` | `drm_kms_set_mirror(pixels, w, h)` / `drm_kms_mirror_take_dirty()`。mirror 登録中は `blit_fb_to_display()` がパネルではなく登録サーフェスへ書き、`display_present()` を呼ばない。宛先は**物理ページ列**で保持する（blit は flip ioctl を出した Xorg のコンテキストで走る一方、バッファはランチャのものなので、アドレス空間を共有していないため）。`fill_mode()` も mirror サイズを唯一のモードとして広告するので、X は最初からウィンドウと同じ解像度で立ち上がる |
+| `Kernel/Source/Core/syscall/` | `SYSCALL_DISPLAY_KMS_MIRROR` (271) / `SYSCALL_DISPLAY_KMS_MIRROR_DIRTY` (272) / `SYSCALL_UNIX_LISTENING` (270) |
+| `Kernel/Source/IPC/UnixSocket.c` | `unix_socket_path_listening()` — 副作用なしの「誰か listen しているか」問い合わせ |
 | `Userland/Application/Doom/Start.c` | 普通の WM ウィンドウ（1024x640）を作り、そのバッキングストアを mirror として登録してから Xorg を spawn。`window_set_surface_opaque()` を立てる（X は α を書かないため、これが無いとウィンドウが素通しに見える）。フレームが来たときだけ `window_damage()` |
 
 WM が居ない場合（初期ブリングアップ、WM 起動失敗）は mirror を登録せず、
@@ -1746,7 +1746,7 @@ FPU/SSE を一切保存していなかった。** `process_fpu_save()` はスケ
 |---|---|
 | `Kernel/Source/config/arch.mk` | カーネル全体に **`-mgeneral-regs-only`**。コンパイラが FPU/SSE レジスタを一切使わなくなるので、エントリでの保存が不要になる（Linux が `-mno-sse` でやっているのと同じ方針）|
 | `Kernel/Source/Drivers/module.mk` | ドライバモジュールも同じ（カーネル文脈で、中断されたスレッドのレジスタ上で動くため）|
-| `Kernel/Source/Makefile` | 例外は3つだけ: `Debug/panic/Panic.c` / `Debug/printf/printf.c`（stb_truetype による画面テキスト描画）と、それが呼ぶ `libc/I_libc/src/math.c`。前2つはブート時とパニック時にしか動かず、`kernel_main()` は userland へ渡す前に `serial_set_screen_mirror(NULL)` でミラーを外す |
+| `Kernel/Source/Makefile` | 例外は3つだけ: `Debug/panic/Panic.c` / `Debug/printf/printf.c`（stb_truetype による画面テキスト描画）と、それが呼ぶ `libc/I_libc/Source/src/math.c`。前2つはブート時とパニック時にしか動かず、`kernel_main()` は userland へ渡す前に `serial_set_screen_mirror(NULL)` でミラーを外す |
 | `libc/I_libc/Source/src/stdlib.c` | `strtod`/`strtof`/`strtold`/`atof` を `#ifndef KERNEL` で除外（カーネルからの呼び出しは0件）|
 | `libc/I_libc/Source/src/stdio.c` | `printf`/`scanf` の浮動小数点変換を同様に除外 |
 
@@ -1756,7 +1756,7 @@ FPU/SSE を一切保存していなかった。** `process_fpu_save()` はスケ
 $ for f in $(find Build/x86_64/Kernel -name '*.o'); do ... done
 1242  Debug/printf/printf.o
 1175  Debug/panic/Panic.o
-1172  libc/I_libc/src/math.o      ← 例外の3つだけ。他は0
+1172  libc/I_libc/Source/src/math.o      ← 例外の3つだけ。他は0
 $ 19 個のドライバモジュール: xmm 命令 0
 ```
 
@@ -1823,7 +1823,7 @@ X が死ぬので、そのあと spawn される Chromium は
 
 ### 真因: `cluster_to_lba()` がパーティション先頭 LBA を含まない値を返していた
 
-`Kernel/Drivers/FileSystem/FAT32/FAT32_Main.c` の `cluster_to_lba()` は
+`Kernel/Source/Drivers/FileSystem/FAT32/FAT32_Main.c` の `cluster_to_lba()` は
 **ボリューム相対**のセクタ番号を返し、パーティション先頭を足すのは各呼び出し側の
 責任だった。10 箇所は `g_fat32_partition_lba + cluster_to_lba(...)` と書いていたが、
 **3 箇所が足し忘れていた**:

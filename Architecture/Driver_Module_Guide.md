@@ -47,13 +47,13 @@ driver's API.
 > **Note (2026-08-24)**: The `Client`/`Server` directory split described in
 > earlier revisions of this document has been removed
 > (`Docs/Others/TODO_OS_Refactor.md`, phases P1/P2). Loadable driver
-> implementations now live directly under `Kernel/Drivers/<Category>/<Driver>/`
-> (no `Server/` segment, including `Kernel/Drivers/FileSystem/{FAT32,ISO9660,exFAT}/`);
+> implementations now live directly under `Kernel/Source/Drivers/<Category>/<Driver>/`
+> (no `Server/` segment, including `Kernel/Source/Drivers/FileSystem/{FAT32,ISO9660,exFAT}/`);
 > the kernel-resident gateway code that used to live under
-> `Kernel/Drivers/Client/` now lives in `Kernel/Drivers/Module/` alongside
+> `Kernel/Source/Drivers/Client/` now lives in `Kernel/Source/Drivers/Module/` alongside
 > `DriverManager`/`BusRegistry`/`DeviceRegistry`, including the per-filesystem
 > `*_VFS_Bridge.c/.h` files that replaced the old per-FS `*_Client.c` +
-> `*_VFS_Adapter.c` pairs. `Kernel/Drivers/Client/` and `Kernel/Drivers/Server/`
+> `*_VFS_Adapter.c` pairs. `Kernel/Source/Drivers/Client/` and `Kernel/Source/Drivers/Server/`
 > no longer exist anywhere in the tree. A full rewrite of this guide's prose
 > (not just the paths) is tracked under phase P7 of the same TODO.
 
@@ -72,16 +72,16 @@ driver's API.
 | Serial | `DEVICE_TYPE_SERIAL` | `Serial_Driver.ELF` | `driver_serial_t` |
 | RTC | `DEVICE_TYPE_RTC` | `CMOS_RTC_Driver.ELF` (x86 PC CMOS; declines to load elsewhere) | `driver_rtc_t` |
 
-Source layout: driver modules live under `Kernel/Drivers/<Category>/<Driver>/`
+Source layout: driver modules live under `Kernel/Source/Drivers/<Category>/<Driver>/`
 (`Audio/`, `Block/`, `Bus/{PCI,USB}/`, `Display/`, `FileSystem/`, `Input/`,
-`NIC/`, `Wi-Fi/`, `Serial/`, `RTC/`). `Kernel/Drivers/ExampleDriver/` is a
+`NIC/`, `Wi-Fi/`, `Serial/`, `RTC/`). `Kernel/Source/Drivers/ExampleDriver/` is a
 minimal template. The kernel has no RTC code of its own: its wall clock
 (`Core/syscall/Syscall_Clock.c`) starts from the time the boot firmware
 reported (`BOOT_INFO.BootWallClock`, UEFI `GetTime()` read by the boot
 manager just before `ExitBootServices`) and re-bases once on the first
 `driver_rtc_t` that attaches (`RTC/CMOS` on a PC). An RTC module is a critical
 kind, so it loads before userland. The on-demand USB/PCI VID→module map is
-`Kernel/Drivers/Manifest/DriverDB.txt`.
+`Kernel/Source/Drivers/Manifest/DriverDB.txt`.
 
 ## 4. Kernel API (`driver_binary_t`)
 
@@ -154,10 +154,10 @@ The kernel looks for the symbol `driver_module_init` in the loaded ELF.
 
 ### 6.1 Source Structure
 
-Create a directory under `Kernel/Drivers/<Category>/<DriverName>/`:
+Create a directory under `Kernel/Source/Drivers/<Category>/<DriverName>/`:
 
 ```
-Kernel/Drivers/
+Kernel/Source/Drivers/
 └── MyCategory/
     └── MyDriver/
         ├── Makefile
@@ -217,9 +217,9 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
 include ../../module.mk
 ```
 
-The path depends on how deep `MyDriver/` sits under `Kernel/Drivers/` --
-count the `../` needed to reach `Kernel/Drivers/module.mk` from your driver's
-own directory (two levels for the common `Kernel/Drivers/MyCategory/MyDriver/`
+The path depends on how deep `MyDriver/` sits under `Kernel/Source/Drivers/` --
+count the `../` needed to reach `Kernel/Source/Drivers/module.mk` from your driver's
+own directory (two levels for the common `Kernel/Source/Drivers/MyCategory/MyDriver/`
 layout shown above). The `module.mk` file provides standard build rules for
 driver modules; it discovers every `*.c` file under your driver's own
 directory automatically, so keep driver-only sources there and nothing else.
@@ -230,15 +230,15 @@ A loadable driver module cannot be called directly by other kernel code or by
 other driver modules (each is a separately linked, separately loaded ELF with
 its own address space). If your driver needs to be reachable from elsewhere
 in the kernel by something other than the generic `DriverManager`/
-`BusRegistry`/`DeviceRegistry` lookup (see `Kernel/Drivers/Module/PCI_Client.c`,
+`BusRegistry`/`DeviceRegistry` lookup (see `Kernel/Source/Drivers/Module/PCI_Client.c`,
 `NIC.c`, or `Display_Main.c` for worked examples), add that resident glue code
-directly to `Kernel/Drivers/Module/` -- it is compiled straight into the
+directly to `Kernel/Source/Drivers/Module/` -- it is compiled straight into the
 kernel binary alongside `DriverManager` itself (see
-`DRIVER_RESIDENT_DIRS` in `Kernel/Drivers/Makefile`), not built as a separate
+`DRIVER_RESIDENT_DIRS` in `Kernel/Source/Drivers/Makefile`), not built as a separate
 module:
 
 ```
-Kernel/Drivers/Module/
+Kernel/Source/Drivers/Module/
 ├── MyDriver_Gateway.c   -- looks up the loaded module via
 │                           driver_manager_find(DEVICE_TYPE_MYCATEGORY, "MyDriver.ELF")
 │                           and forwards calls to its vtable
@@ -417,49 +417,49 @@ typedef struct {
 
 ### PCI Driver (`PCI_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Bus/PCI/PCI_Main.c`
+- Source: `Kernel/Source/Drivers/Bus/PCI/PCI_Main.c`
 - Enumerates PCI bus devices
 - Provides config space read/write
 
 ### FAT32 Driver (`FAT32_Driver.ELF`)
 
-- Source: `Kernel/Drivers/FileSystem/FAT32/FAT32_Main.c`
+- Source: `Kernel/Source/Drivers/FileSystem/FAT32/FAT32_Main.c`
 - Full FAT32 filesystem implementation
 - Read/write files, directories, create/delete
 - BPB parsing, cluster chain walking, FAT table management
 
 ### PS/2 Driver (`PS2_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Input/PS2/PS2_Input.c`
+- Source: `Kernel/Source/Drivers/Input/PS2/PS2_Input.c`
 - PS/2 keyboard and mouse input
 - Scancode translation to ASCII
 - Mouse packet parsing
 
 ### USB Driver (`USB_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Bus/USB/`
+- Source: `Kernel/Source/Drivers/Bus/USB/`
 - Host controller support: OHCI, UHCI, EHCI, XHCI
 - Device classes: HID (keyboard/mouse), Mass Storage
 - Hub enumeration and device setup
 
 ### VirtIO GPU Driver (`VirtIO_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Display/VirtIO/`
+- Source: `Kernel/Source/Drivers/Display/VirtIO/`
 - VirtIO-GPU display driver (double-buffered)
 
 ### VirtIO-Net Driver (`VirtIONet_Driver.ELF`)
 
-- Source: `Kernel/Drivers/NIC/VirtIONet/`
+- Source: `Kernel/Source/Drivers/NIC/VirtIONet/`
 - VirtIO-Net NIC driver (Ethernet frame send/receive)
 
 ### Intel I219-V Driver
 
-- Source: `Kernel/Drivers/NIC/I219V/`
+- Source: `Kernel/Source/Drivers/NIC/I219V/`
 - Intel I219-V (e1000e-class) wired NIC
 
 ### AIC8800D80 Wi-Fi Driver
 
-- Source: `Kernel/Drivers/Wi-Fi/AIC8800/`
+- Source: `Kernel/Source/Drivers/Wi-Fi/AIC8800/`
 - USB Wi-Fi NIC presenting a `driver_nic_t`, bound through the newer
   `bus_matches[]` + `probe()` model (see `Docs/Others/TODO_OS_Refactor.md`
   §5.3) and loaded on demand when the dongle enumerates.
@@ -483,13 +483,13 @@ typedef struct {
 
 ### Generic Display Driver (`ImplusOS_Generic_Display_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Display/ImplusOS_Generic/ImplusOS_Generic.c`
+- Source: `Kernel/Source/Drivers/Display/ImplusOS_Generic/ImplusOS_Generic.c`
 - Fallback framebuffer driver using the boot framebuffer from UEFI GOP
 - Double-buffered rendering
 
 ### AHCI Driver (`AHCI_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Block/AHCI/` (`AHCI_Protocol.c` is the controller
+- Source: `Kernel/Source/Drivers/Block/AHCI/` (`AHCI_Protocol.c` is the controller
   protocol, compiled in by `AHCI_Module.c`; it used to sit in the kernel as
   `Platform/io/Protocol/AHCI/`)
 - AHCI SATA controller driver
@@ -497,7 +497,7 @@ typedef struct {
 
 ### ATA Driver (`ATA_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Block/ATA/` (`ATA_Protocol.c`, compiled in by
+- Source: `Kernel/Source/Drivers/Block/ATA/` (`ATA_Protocol.c`, compiled in by
   `ATA_Module.c`)
 - Legacy IDE (ATA/ATAPI, PIO) at the ISA compatibility ports or a PCI IDE
   function's I/O BARs; registers with BlockManager like the other block
@@ -508,18 +508,18 @@ typedef struct {
 
 ### NVMe Driver (`NVMe_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Block/NVMe/`
+- Source: `Kernel/Source/Drivers/Block/NVMe/`
 - NVMe solid-state storage driver
 - High-performance block I/O
 
 ### VirtIO Block Driver (`VirtIOBlk_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Block/VirtIOBlk/`
+- Source: `Kernel/Source/Drivers/Block/VirtIOBlk/`
 - VirtIO block device driver for QEMU virtual storage
 
 ### exFAT Driver (`exFAT_Driver.ELF`)
 
-- Source: `Kernel/Drivers/FileSystem/exFAT/exFAT_Main.c`
+- Source: `Kernel/Source/Drivers/FileSystem/exFAT/exFAT_Main.c`
 - exFAT filesystem implementation, **read-only** (write support is a
   tracked follow-up, see `Docs/Others/TODO_OS_Refactor.md` 6.3)
 - Boot sector parsing, MBR/GPT partition detection, FAT chain walking with
@@ -528,7 +528,7 @@ typedef struct {
 
 ### ISO9660 Driver (`ISO9660_Driver.ELF`)
 
-- Source: `Kernel/Drivers/FileSystem/ISO9660/`
+- Source: `Kernel/Source/Drivers/FileSystem/ISO9660/`
 - ISO9660 (CD-ROM) filesystem implementation
 - Mounts ISO9660 discs. The boot images are FAT32 disk images
   (`VFS_and_FileSystems.md` §11), so it no longer serves the root of a
@@ -536,17 +536,17 @@ typedef struct {
 
 ### AC97 Audio Driver (`AC97_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Audio/AC97/`
+- Source: `Kernel/Source/Drivers/Audio/AC97/`
 - Intel AC97 audio controller driver
 
 ### HDA Audio Driver (`HDA_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Audio/HDA/`
+- Source: `Kernel/Source/Drivers/Audio/HDA/`
 - Intel High Definition Audio driver
 
 ### VirtIO Sound Driver (`VirtIOSound_Driver.ELF`)
 
-- Source: `Kernel/Drivers/Audio/VirtIOSound/`
+- Source: `Kernel/Source/Drivers/Audio/VirtIOSound/`
 - VirtIO sound device driver for QEMU virtual audio
 
 ## 9. Hot Reload
@@ -566,6 +566,6 @@ then re-loads and re-initializes the driver ELF.
 
 ## 10. Driver Selection
 
-The `DriverSelect` module (`Kernel/Drivers/Module/DriverSelect.c`) handles:
+The `DriverSelect` module (`Kernel/Source/Drivers/Module/DriverSelect.c`) handles:
 - Setting the boot framebuffer from UEFI GOP
 - Selecting the best available display driver (VirtIO-GPU preferred, fallback to generic)

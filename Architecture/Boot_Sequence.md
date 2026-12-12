@@ -1,7 +1,7 @@
 # Boot Sequence — ImplusOS
 
 *Last reviewed: 2026-09-11 (reflects P3/P4/P5 of `Docs/Others/TODO_OS_Refactor.md`;
-the 20-phase list re-verified against `Kernel/Core/kernel_main.c`).*
+the 20-phase list re-verified against `Kernel/Source/Core/kernel_main.c`).*
 
 ## 1. From firmware to `kernel_main`
 
@@ -10,7 +10,7 @@ UEFI firmware
    → Build/Loader/BOOTX64.EFI          (UEFI loader shim, BootLoader/)
    → Build/BootManager/BOOTMANAGER.EFI (BootManager/, loads Kernel_Main.ELF + drivers)
    → Kernel_Main.ELF entry (kernel_main, e = kernel_main per the linker script's -e flag)
-       → kernel_main_after_stack_switch()   (Kernel/Core/kernel_main.c)
+       → kernel_main_after_stack_switch()   (Kernel/Source/Core/kernel_main.c)
 ```
 
 `kernel_main()` itself does the minimum needed to get onto a known-good
@@ -31,7 +31,7 @@ slots, only 20 used today):
 | 3 | `heap` | Kernel heap (`malloc`/`free` backing) | `memory_init()` |
 | 4 | `acpi_interrupts` | RSDP/MADT parsing, IOAPIC/LAPIC or GIC bring-up | `acpi_init()`, `platform_interrupts_configure()` |
 | 5 | `timer` | System timer HAL selection + start | `timer_init(ops->get_timer_hal())` |
-| 6 | `syscall` | SYSCALL/SYSRET MSRs, per-CPU syscall stacks, `Kernel/Compat` registry | `syscall_init()` |
+| 6 | `syscall` | SYSCALL/SYSRET MSRs, per-CPU syscall stacks, `Kernel/Source/Compat` registry | `syscall_init()` |
 | 7 | `smp` | AP (application processor) bring-up | `smp_init()` |
 | 8 | `driver_module_load` | **DeviceRegistry/BusRegistry come into existence here** — scans the ESP's `Kernel/Driver/` for `.ELF` modules and loads them | `driver_module_manager_init()`, then `platform_builtin_drivers_register()` |
 | 9 | `driver_module_critical` | Calls each loaded module's critical-path init under IRQs disabled | `driver_module_init_critical()` |
@@ -44,7 +44,7 @@ slots, only 20 used today):
 | 16 | `boot_handoff_anim` | Freezes the boot spinner, then scales the captured boot screen to 150% while dissolving it to black, leaving the panel black for the init process to grow its own first screen out of. Skipped when `OS_CONFIG_BOOT_FADE` is 0, and costs `OS_CONFIG_BOOT_FADE_MS` when it is not | `load_bar_stop()`, `boot_anim_play_handoff()` |
 | 17 | `userland_elf` | Loads and starts `Userland.ELF` (the init process — spawns WindowManager, Shell, apps) | ELF loader + `process_manager_create()` |
 | 18 | `driver_module_deferred` | Non-critical-path module init deferred from phase 9 | `driver_module_init_deferred()` |
-| 19 | `audio_network_init` | Audio subsystem + network stack bring-up, plus `Kernel/Drivers/Module/NetworkBuiltinDrivers.c` registration | `audio_manager_init()`, `network_stack_init()`, `network_builtin_drivers_register()` |
+| 19 | `audio_network_init` | Audio subsystem + network stack bring-up, plus `Kernel/Source/Drivers/Module/NetworkBuiltinDrivers.c` registration | `audio_manager_init()`, `network_stack_init()`, `network_builtin_drivers_register()` |
 
 Phase 8 is the single most important dependency boundary in this list: it is
 the earliest point at which `DeviceRegistry` exists, which is why ACPI/Timer
@@ -98,7 +98,7 @@ actual work to show timing yet — both are fine to leave as-is unless
 profiling that specific phase becomes a real need.
 
 `kernel_boot_profile_count()`/`kernel_boot_profile_get(index, out)`
-(`Kernel/Core/kernel_main.c`) expose this same table to callers other than
+(`Kernel/Source/Core/kernel_main.c`) expose this same table to callers other than
 the serial dump — `OSDebug` reads it for its boot-timing view.
 
 ## 4. What phase P4 changed here (and what it deliberately didn't)

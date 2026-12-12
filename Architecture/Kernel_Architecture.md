@@ -44,23 +44,23 @@ path on x86-64) into physical memory and entered with paging already enabled.
 ### 2.1 Loader and boot manager
 
 The first-stage loader is a small UEFI application built with EDK2
-(`BootLoader/x86_64/UEFI/Loader.c`, `BootLoader/arm64/UEFI/Loader.c`) — or, on
-x86-64 only, a legacy-BIOS stage (`BootLoader/x86_64/BIOS/BiosLoader.c`). It
+(`BootLoader/Source/x86_64/UEFI/Loader.c`, `BootLoader/Source/arm64/UEFI/Loader.c`) — or, on
+x86-64 only, a legacy-BIOS stage (`BootLoader/Source/x86_64/BIOS/BiosLoader.c`). It
 hands control to the second-stage **boot manager** (`BootManager/`), which:
 
 1. Sets up the framebuffer (UEFI GOP / BIOS VESA) and renders the boot logo + font.
 2. Discovers SMBIOS and the ACPI RSDP (v1/v2).
 3. Loads `Kernel/Kernel_Main.ELF`, the driver `*.ELF` modules, `Userland/Userland.ELF`
-   and the userland ELFs from the boot filesystem. `BootManager/Core/ElfLoader.c`
+   and the userland ELFs from the boot filesystem. `BootManager/Source/Core/ElfLoader.c`
    parses ELF64 headers and PT_LOAD segments and supports ET_DYN (PIE) with
    arch-specific relocations (`R_X86_64_RELATIVE` / `R_AARCH64_RELATIVE`).
-4. Applies KASLR (`BootManager/Core/KASLR_RNG.c`).
+4. Applies KASLR (`BootManager/Source/Core/KASLR_RNG.c`).
 5. Captures the boot partition's BPB / start LBA and the boot-drive type.
 6. On UEFI, calls `ExitBootServices()`. On arm64, drops EL2→EL1 via
-   `BootManager/UEFI/AArch64Trampoline.c`.
+   `BootManager/Source/UEFI/AArch64Trampoline.c`.
 7. Jumps to `kernel_main()` with a `BOOT_INFO` structure.
 
-### 2.2 Kernel initialization (`Kernel/Core/kernel_main.c`)
+### 2.2 Kernel initialization (`Kernel/Source/Core/kernel_main.c`)
 
 `kernel_main()` does the minimum to get onto a known-good kernel stack (early
 `arch_ops_t` init, `serial_init()`, `kernel_panic_init()`), then
@@ -93,7 +93,7 @@ serial by `boot_profile_dump("boot")`.
 See `Docs/Architecture/Boot_Sequence.md` for a worked `boot_profile_dump()`
 capture and phase-timing discussion. `kernel_main.c` no longer contains
 `#ifdef PLATFORM_*` branches for phase selection — arch differences go through
-`arch_ops_t` (`Kernel/include/interfaces/arch_ops.h`).
+`arch_ops_t` (`Kernel/Source/include/interfaces/arch_ops.h`).
 
 ## 3. Memory Management
 
@@ -140,7 +140,7 @@ Both architectures use 4-level page tables:
 | Stack | `0x47E0000000` | `0x4800000000` | 32 MiB |
 
 > **Note**: The arm64 user-space memory map uses different base addresses
-> (defined in `Kernel/Arch/arm64/linker/linker.ld`).
+> (defined in `Kernel/Source/Arch/arm64/linker/linker.ld`).
 
 ## 4. Process Management
 
@@ -211,7 +211,7 @@ Default: All capabilities granted (`PROCESS_CAP_DEFAULT_MASK`).
 - Per-process FD table (system-wide kernel table, `OS_CONFIG_FILE_MAX_FD` = 8192 by default: 0–511 for native programs, 1024 and up for Linux-ABI ones, whose own numbers are per process; see `config.h`)
 - Operations: open, read, write, close, seek, stat, pipe, dup/dup2
 - Directory handles: opendir/readdir/closedir
-  (`OS_CONFIG_FILE_MAX_DIR_HANDLE` = 256 by default)
+  (`OS_CONFIG_FILE_MAX_DIR_HANDLE` = 192 by default)
 
 ## 5. System Call Interface
 
@@ -219,8 +219,8 @@ Default: All capabilities granted (`PROCESS_CAP_DEFAULT_MASK`).
 
 | Architecture | Instruction | Entry point |
 |---|---|---|
-| **x86_64** | `SYSCALL` / `SYSRET` | `Kernel/Arch/x86_64/cpu/Syscall_Entry.asm` |
-| **arm64** | `SVC` | `Kernel/Arch/arm64/cpu/ExceptionVectors.S` |
+| **x86_64** | `SYSCALL` / `SYSRET` | `Kernel/Source/Arch/x86_64/cpu/Syscall_Entry.asm` |
+| **arm64** | `SVC` | `Kernel/Source/Arch/arm64/cpu/ExceptionVectors.S` |
 
 x86_64 convention:
 - Syscall number: `RAX`
@@ -260,7 +260,7 @@ arm64 convention:
 | 282–284 | Network config | net_get_link (link state/generation, MAC, IPv4), net_set_ipv4, udp_send_from (source 0.0.0.0 towards the limited broadcast) -- what `com.ImplusOS.dhcpclient` uses |
 | 279–280 | Sys Info (usage) | get_disk_stats (per-disk I/O counters and busy time, `Platform/io/IO_Stats.c`), get_gpu_usage (per-engine busy time, presents, GPU buffer memory, `Core/sysinfo/GpuStats.c`) |
 
-Exact numbers and any additions live in `Kernel/Core/syscall/Syscall_Main.h`
+Exact numbers and any additions live in `Kernel/Source/Core/syscall/Syscall_Main.h`
 (the ranges above are not fully contiguous).
 
 ### 5.3 Error Handling
@@ -351,11 +351,11 @@ The window manager uses IPC messages for all GUI operations:
   UDP_SEND_FROM and writes `/etc/resolv.conf` (`Docs/Architecture/Network_Stack.md` §6)
 - **DNS**: Resolver (userland, libc `getaddrinfo` → `libc/I_libc/Source/src/resolv.c`)
 - **TLS**: Record layer + TLS 1.3 key schedule and the underlying crypto
-  primitives live in `Library/Crypto/` (shared kernel/userland source)
+  primitives live in `Library/Source/Crypto/` (shared kernel/userland source)
 
-Each `Kernel/Network/` protocol layer is also registered into `DeviceRegistry`
+Each `Kernel/Source/Network/` protocol layer is also registered into `DeviceRegistry`
 under `DEVICE_TYPE_NET_PROTOCOL` with a real vtable and a `deps[]` list by
-`Kernel/Drivers/Module/NetworkBuiltinDrivers.c` — a hybrid step toward fully
+`Kernel/Source/Drivers/Module/NetworkBuiltinDrivers.c` — a hybrid step toward fully
 modular protocol drivers (`Docs/Architecture/Network_Stack.md` §2).
 
 ### 8.3 Configuration
@@ -428,11 +428,11 @@ Drivers support runtime unload/reload:
 - **AHCI**: AHCI SATA controller driver for disk I/O
 - **NVMe**: NVMe solid-state storage driver
 - **VirtIO-Blk**: VirtIO block device driver
-- **PS/2**: `Kernel/Drivers/Input/PS2/` targets the legacy PC/AT PS/2
+- **PS/2**: `Kernel/Source/Drivers/Input/PS2/` targets the legacy PC/AT PS/2
   controller and is x86_64-only in the sense that no arm64 board this
   kernel targets exposes one — the build system does not ARCH-filter
   driver modules (`DRIVER_MAKEFILES` in the top-level `Makefile` discovers
-  every `Kernel/Drivers/<Category>/<Driver>/Makefile` unconditionally), so
+  every `Kernel/Source/Drivers/<Category>/<Driver>/Makefile` unconditionally), so
   `PS2_Driver.ELF` is still built and staged for an `ARCH=arm64` image; it
   simply never finds its controller and stays inert there (see
   `Docs/Others/TODO_OS_Refactor.md` 8.3 — this is an accepted, harmless
@@ -442,11 +442,11 @@ Drivers support runtime unload/reload:
 ### 10.2 arm64 (AArch64)
 
 - **Exception levels**: EL2 (boot manager trampoline) → EL1 (kernel) → EL0 (userland)
-- **Exception vectors**: `Kernel/Arch/arm64/cpu/ExceptionVectors.S` — 16-entry vector table
-- **SMP**: PSCI interface for CPU bringup (`Kernel/Arch/arm64/smp/PSCI.c`)
-- **GIC**: Generic Interrupt Controller v3 driver (`Kernel/Arch/arm64/interrupt/GIC.c`)
-- **Timer**: ARM Generic Timer (`Kernel/Arch/arm64/timer/GenericTimer.c`)
-- **UART**: PL011 serial driver (`Kernel/Arch/arm64/hal/uart_hal.c`)
+- **Exception vectors**: `Kernel/Source/Arch/arm64/cpu/ExceptionVectors.S` — 16-entry vector table
+- **SMP**: PSCI interface for CPU bringup (`Kernel/Source/Arch/arm64/smp/PSCI.c`)
+- **GIC**: Generic Interrupt Controller v3 driver (`Kernel/Source/Arch/arm64/interrupt/GIC.c`)
+- **Timer**: ARM Generic Timer (`Kernel/Source/Arch/arm64/timer/GenericTimer.c`)
+- **UART**: PL011 serial driver (`Kernel/Source/Arch/arm64/hal/uart_hal.c`)
 - **Block**: AHCI/NVMe/VirtIO-Block storage drivers (shared with x86_64)
 - **Audio**: HDA and VirtIO-Sound drivers (shared with x86_64); AC97 is
   x86_64 only (port I/O). HDA is the one that backs `/dev/snd` (ALSA):
@@ -481,7 +481,7 @@ Drivers support runtime unload/reload:
 
 ### 11.3 Boot Progress Bar
 
-- Source: `Kernel/Boot/LoadBar.c` / `LoadBar.h`
+- Source: `Kernel/Source/Boot/LoadBar.c` / `LoadBar.h`
 - Displays a graphical spinner during kernel initialization phases
 - Driven by `timer_set_callback()` with a timer-driven update
 - Finished before the fade-to-black transition to userland
@@ -493,13 +493,13 @@ Drivers support runtime unload/reload:
 
 ## 12. Kernel Configuration
 
-All compile-time configuration in `Kernel/include/kernel/config.h`:
+All compile-time configuration in `Kernel/Source/include/kernel/config.h`:
 
 | Macro | Default | Range | Description |
 |---|---|---|---|
-| `OS_CONFIG_PROCESS_MAX_COUNT` | 256 | 1–256 | Max concurrent processes |
+| `OS_CONFIG_PROCESS_MAX_COUNT` | 1024 | 1–1024 | Max concurrent tasks |
 | `OS_CONFIG_FILE_MAX_FD` | 8192 | 4–16384 | File descriptors, system-wide (512–1023 are sockets) |
-| `OS_CONFIG_FILE_MAX_DIR_HANDLE` | 256 | 4–256 | Max directory handles per process |
+| `OS_CONFIG_FILE_MAX_DIR_HANDLE` | 192 | 4–256 | Max directory handles per process |
 | `OS_CONFIG_SMP_MAX_CPUS` | 16 | — | Max CPU cores |
 | `OS_CONFIG_SMP_ENABLED` | 1 | — | Enable SMP |
 | `OS_CONFIG_DRIVER_MODULE_MAX_COUNT` | 64 | — | Max loadable driver modules |

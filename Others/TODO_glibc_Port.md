@@ -2,7 +2,7 @@
 
 > **ステータス: §7 の決定を 2026-08-29 に確定。実装フェーズ着手（G0/G1/G2 完了、§11 参照）。**
 >
-> 調査基準日: 2026-08-29
+> 調査基準日: 2026-12-12
 > 対象: 外来 Linux ABI バイナリ（当面は `Userland/Application/Chromium/Resource/chrome`）を
 > **動的リンクのまま multiprocess で起動**できるようにするための、Linux ランタイム
 > （glibc + 依存共有ライブラリ + ロケール）同梱基盤の新設。
@@ -26,7 +26,7 @@ process_spawn("/Userland/Chromium/Resource/chrome");
              cr3=0x…D59C000 elf_err=interpreter load failed
 ```
 
-`elf_err` の発生源は `Kernel/Core/elf/ELF_Loader.c:1377`
+`elf_err` の発生源は `Kernel/Source/Core/elf/ELF_Loader.c:1377`
 （`elf_load_image_biased(... interp_path ...)` の失敗）。
 
 `Resource/chrome` は **upstream の Linux デスクトップ版 Chromium 実バイナリ**:
@@ -62,17 +62,17 @@ VFS 上に存在しなければ即失敗する。
 
 | 項目 | 状態 | 参照 |
 |---|---|---|
-| `Kernel/Compat/Linux/Syscall_LinuxCompat.c` | 実装済み・245 `case` | ABI 判定は `ELF_Loader.c`、分岐は `compat_registry` 経由 |
-| DevFS `/dev/{null,zero,full,urandom,random,tty}` | 実装済み | `Kernel/Core/vfs/DevFS.c` |
-| TmpFS `/dev/shm` | 実装済み（サブディレクトリ非対応） | `Kernel/Core/vfs/TmpFS.c` |
-| ProcFS `/proc/self/{maps,status,stat,cmdline,exe,fd/N}` ほか | 実装済み（自プロセスのみ、open 時生成） | `Kernel/Core/vfs/ProcFS.c` |
-| EtcFS `/etc/{nsswitch.conf,ld.so.conf,passwd,group,host.conf,gai.conf,hosts,resolv.conf,localtime,os-release}` | 実装済み | `Kernel/Core/vfs/EtcFS.c` |
+| `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` | 実装済み・245 `case` | ABI 判定は `ELF_Loader.c`、分岐は `compat_registry` 経由 |
+| DevFS `/dev/{null,zero,full,urandom,random,tty}` | 実装済み | `Kernel/Source/Core/vfs/DevFS.c` |
+| TmpFS `/dev/shm` | 実装済み（サブディレクトリ非対応） | `Kernel/Source/Core/vfs/TmpFS.c` |
+| ProcFS `/proc/self/{maps,status,stat,cmdline,exe,fd/N}` ほか | 実装済み（自プロセスのみ、open 時生成） | `Kernel/Source/Core/vfs/ProcFS.c` |
+| EtcFS `/etc/{nsswitch.conf,ld.so.conf,passwd,group,host.conf,gai.conf,hosts,resolv.conf,localtime,os-release}` | 実装済み | `Kernel/Source/Core/vfs/EtcFS.c` |
 | `PT_INTERP` 読み取り＋ロードバイアス（メイン=`0x40_0000_0000` / interp=`USER_CODE_LIMIT-128MiB`） | 実装済み | `ELF_Loader.c:1150-1399` |
 | auxv | `AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY/HWCAP/CLKTCK/UID/EUID/GID/EGID/SECURE/RANDOM/EXECFN`。**`AT_SYSINFO_EHDR`（vDSO）無し** | `ProcessManager_Create.c:1354-1369` |
 | `PROCESS_ELF_MAX_SIZE` | 768 MiB（`chrome` 495 MiB は収まる） | `ProcessManager_Create.c:49` |
 | セグメントのストリーミング読み込み（256 KiB ステージング） | 実装済み | `ELF_Loader.c:1257-1289` |
-| COW fork | 実装済みだが `KERNEL_COW_FORK=0`（既定無効） → **G7 で既定有効化** | `Kernel/include/kernel/config.h:33` |
-| `OS_CONFIG_FILE_MAX_FD` / `OS_CONFIG_PROCESS_MAX_COUNT` | 256 / 256 | `config.h` |
+| COW fork | 実装済み・`KERNEL_COW_FORK=1`（既定有効） | `Kernel/Source/include/kernel/config.h` |
+| `OS_CONFIG_FILE_MAX_FD` / `OS_CONFIG_PROCESS_MAX_COUNT` | 8192 / 1024 | `config.h` |
 | デマンドページング（ELF セグメント） | 無し（全 `PT_LOAD` を eager map） | `chrome` の静的画像 ~333 MB 常駐 |
 
 ### 1.2 未整備（本プランで新設）
@@ -136,7 +136,7 @@ ld-linux-x86-64.so.2（Debian trixie の glibc 2.41、ユーザー空間で実�
   │  openat()/mmap(MAP_FIXED)/mprotect()/close() を発行
   │  /etc/ld.so.conf + DT_RUNPATH + LD_LIBRARY_PATH=/lib64:/usr/lib で .so を検索
   ▼
-Kernel/Compat/Linux/Syscall_LinuxCompat.c … 上記 syscall を VFS/VM へ委譲
+Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c … 上記 syscall を VFS/VM へ委譲
   ▼
 libc.so.6 → (chrome) 依存 .so 閉包 60〜90 本 → chrome _start → __libc_start_main → main
   │
@@ -312,7 +312,7 @@ Vendor/LinuxRuntime stage STAGE_DIR=…` を呼ぶだけ。
 - [ ] zygote は `--no-sandbox` 前提（seccomp/ユーザ名前空間は非対象）。
       `--no-zygote` は **付けない**（multiprocess 目標のため）。GPU は
       `--disable-gpu --use-gl=swiftshader`、当面 `--headless=new`。
-- [ ] 子プロセス多重時の `OS_CONFIG_PROCESS_MAX_COUNT`(256) / メモリ余力を実測。
+- [ ] 子プロセス多重時の `OS_CONFIG_PROCESS_MAX_COUNT`(1024) / メモリ余力を実測。
       `chrome` の ~333 MB 静的画像は COW 共有されるので子ごとの増分は小さい想定。
       崩れる場合は ELF セグメントのデマンドページングを別 TODO 起票。
 
@@ -365,9 +365,9 @@ Vendor/LinuxRuntime stage STAGE_DIR=…` を呼ぶだけ。
 | `Makefile`（最小追記） | 変更 | `linux_runtime_stage` 委譲 1 ターゲット、`install_payload`/`image`/`image_livecd` に無条件 1 行、`INSTALL_DISK_IMAGE_SIZE_MB` 変更 |
 | `libc/Makefile` `libc/glibc.mk` | 新規 | glibc ソースビルド（フォールバック、既定未使用） |
 | `.gitmodules`（追記） | 変更 | `libc/glibc`（フォールバック用、無改変 submodule） |
-| `Kernel/Core/process/ProcessManager_Create.c` | 変更 | 外来 Linux ABI の既定 envp 補正（`abi_mode==LINUX` 時のみ） |
-| `Kernel/Core/vfs/EtcFS.c` | 変更 | `ld.so.conf` マルチアーチパス追加、`/etc/machine-id` 追加 |
-| `Kernel/include/kernel/config.h` | 変更 | `KERNEL_COW_FORK` 既定 `1` |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | 変更 | 外来 Linux ABI の既定 envp 補正（`abi_mode==LINUX` 時のみ） |
+| `Kernel/Source/Core/vfs/EtcFS.c` | 変更 | `ld.so.conf` マルチアーチパス追加、`/etc/machine-id` 追加 |
+| `Kernel/Source/include/kernel/config.h` | 変更 | `KERNEL_COW_FORK` 既定 `1` |
 | `Docs/OSS_License/LinuxRuntime/` | 新規 | 同梱ライブラリの copyright 収集＋索引追記 |
 
 **トップ Makefile への“べた書き”は避け、各機構を自ディレクトリの Makefile に閉じる**（方針 §2-5）。
@@ -425,12 +425,12 @@ Vendor/LinuxRuntime stage STAGE_DIR=…` を呼ぶだけ。
 
 ## 10. 参照
 
-- 直接原因: `Kernel/Core/elf/ELF_Loader.c:1364-1387`（`interpreter load failed`）
+- 直接原因: `Kernel/Source/Core/elf/ELF_Loader.c:1364-1387`（`interpreter load failed`）
 - ロードバイアス／`PT_INTERP`: `ELF_Loader.c:1150-1399`
-- auxv 構築: `Kernel/Core/process/ProcessManager_Create.c:1290-1400`
+- auxv 構築: `Kernel/Source/Core/process/ProcessManager_Create.c:1290-1400`
 - 外来 ABI 既定 envp: `ProcessManager_Create.c:2300-2320`
-- Linux syscall 互換層: `Kernel/Compat/Linux/Syscall_LinuxCompat.c`
-- COW fork: `Kernel/include/kernel/config.h:33`、`Kernel/Arch/x86_64/mmu/`、`ProcessManager` clone 経路
+- Linux syscall 互換層: `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c`
+- COW fork: `Kernel/Source/include/kernel/config.h:33`、`Kernel/Source/Arch/x86_64/mmu/`、`ProcessManager` clone 経路
 - カーネル側 ABI 拡充の既存プラン: [`TODO_Chromium_LinuxABI.md`](TODO_Chromium_LinuxABI.md)
 - イメージ生成: `Makefile:398-465`（`install_payload` / `image`）、vendor 委譲の先例 `Vendor/Library/Makefile`
 - ランチャ: `Userland/Application/Chromium/{Start.c,Makefile}`
@@ -483,7 +483,7 @@ Vendor/LinuxRuntime stage STAGE_DIR=…` を呼ぶだけ。
   `PT_INTERP` パスで分岐（`.../ld-linux-...` なら glibc 用
   `LD_LIBRARY_PATH=/lib64:/usr/lib/x86_64-linux-gnu:/usr/lib` ＋ `LANG=LC_ALL=C.UTF-8`
   ＋ `TZ=UTC`、`LD_PRELOAD` 撤去。in-tree テスト ld.so 経路は従来値を維持）。
-- `Kernel/include/kernel/config.h`: `KERNEL_COW_FORK` 既定 `0` → **`1`**
+- `Kernel/Source/include/kernel/config.h`: `KERNEL_COW_FORK` 既定 `0` → **`1`**
   （multiprocess chrome のため。`-DKERNEL_COW_FORK=0` で従来の eager copy に戻せる。
   **QEMU 実起動での回帰確認は未**）。
 - `EtcFS.c`: `/etc/ld.so.conf` に `/usr/lib/x86_64-linux-gnu` を追加、
@@ -579,7 +579,7 @@ segment from shared object`（glibc `_dl_map_segments` の per-segment
 **トレース配線を修正**: `make ... EXTRA_CFLAGS=-DLINUX_SYSCALL_TRACE` は
 トップ Makefile の `kernel:` が値を下へ渡しておらず、かつ `arch.mk` が
 参照していなかったため **無効だった**。
-- `Kernel/config/arch.mk`: `KERNEL_CFLAGS += $(EXTRA_KERNEL_CFLAGS)`。
+- `Kernel/Source/config/arch.mk`: `KERNEL_CFLAGS += $(EXTRA_KERNEL_CFLAGS)`。
 - トップ `Makefile` `kernel:`: `EXTRA_KERNEL_CFLAGS="..."` を `-C Kernel` へ伝播。
 - 使い方: `rm -rf Build/x86_64/Kernel && make image_livecd
   EXTRA_KERNEL_CFLAGS=-DLINUX_SYSCALL_TRACE && make run_uefi_usb`。
@@ -616,7 +616,7 @@ FIXED mmap のアドレス／`= <ret>`）を確認して確定する。
 本来 `-1`、file 版で `0x24`＝本来 `3`）。→ `syscall_file_get_file_info(化けたfd)`
 が失敗し `EBADF` → glibc が "failed to map segment"。
 
-**真因**: `Kernel/Arch/x86_64/cpu/Syscall_Entry.asm`。第5・第6引数 (a5,a6) を
+**真因**: `Kernel/Source/Arch/x86_64/cpu/Syscall_Entry.asm`。第5・第6引数 (a5,a6) を
 スタック渡しで C の `syscall_dispatch(...,a5,a6)` に渡す際、**16B アラインの
 `sub rsp, 8` を 2 つの `push` の"後"に置いていた**ため、スタック引数が 8B
 ずれて、`syscall_dispatch` は a5 をパディング領域（ゴミ）から、a6 を a5 の
@@ -676,10 +676,10 @@ fd を閉じて `libdl` の link_map を再利用 → chrome の全 `Verneed` �
 `libdl.so.2` に解決 → 全バージョン not found。
 
 **修正**:
-- `Kernel/Drivers/Module/ISO9660_VFS_Bridge.c`: `vfs_file_t.internal_id` を
+- `Kernel/Source/Drivers/Module/ISO9660_VFS_Bridge.c`: `vfs_file_t.internal_id` を
   malloc ポインタ → **ISO9660 の extent LBA**（ファイルごとに一意・open を
   跨いで安定）に変更。`driver_data` は従来どおり構造体ポインタ。
-- `Kernel/Compat/Linux/Syscall_LinuxCompat.c`: `linux_stat_fill_common_ino(st,
+- `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c`: `linux_stat_fill_common_ino(st,
   size, ino)` を新設し `st_ino = ino ? ino : 1`。`fstat`/`stat`/`statx`/
   `newfstatat` の実ファイル経路（`vfs_file_t` を持つ 4 箇所）で
   `vf.internal_id` を渡す。ディレクトリ／ソケット経路は従来の 1。
@@ -700,7 +700,7 @@ fd を閉じて `libdl` の link_map を再利用 → chrome の全 `Verneed` �
 なので userland `int3` が `#GP` になり、**プロセスではなくカーネルごと panic**
 していた。
 
-**修正**（`Kernel/Arch/x86_64/cpu/IDT_Main.c` の `general_protection_fault_handler`）:
+**修正**（`Kernel/Source/Arch/x86_64/cpu/IDT_Main.c` の `general_protection_fault_handler`）:
 `rsp` が指す例外フレームの CS（`frame[2]`）を見て CPL 3 由来の #GP なら、
 `process_debug_dump_pid` → `process_exit_current_signaled(SIGILL=4)` →
 `process_run_next_on_current_cpu()` ループで **その userland プロセスだけを
@@ -967,7 +967,7 @@ Chromium トラックと同じ基盤の上で **GTK3 / Wayland バイナリ**を
   GSettings スキーマ 38 本をホスト `glib-compile-schemas` で `gschemas.compiled`
   に、DejaVu フォント + `/etc/fonts/fonts.conf`。gdk-pixbuf `loaders.cache` は
   ホストにツールが無く未生成（G4 で対応、画像は出ないがウィンドウは出る想定）。
-- `Kernel/Core/process/ProcessManager_Create.c` の既定 envp（**2026-09-29 以降は
+- `Kernel/Source/Core/process/ProcessManager_Create.c` の既定 envp（**2026-09-29 以降は
   POSIX 汎用のみ**。以下は当時 `glibc_envp` に追加した内容で、現状はユーザランド
   役割プロファイル `Userland/API/Environment/desktop.env` が提供）に
   `HOME` / `XDG_RUNTIME_DIR=/tmp` ほか XDG / `GDK_BACKEND=wayland,x11` /
@@ -1050,11 +1050,11 @@ GLib の pool-spawner スレッドが立って先へ進行。次の症状は **�
 シリアルへ吐く。この出力自体が「遅さ」の正体（プロセスは正常動作）。
 
 **修正**:
-- `Kernel/Core/syscall/Syscall_Epoll.c` / `.h`: 単一 fd の準備状態を返す
+- `Kernel/Source/Core/syscall/Syscall_Epoll.c` / `.h`: 単一 fd の準備状態を返す
   公開ヘルパ `syscall_poll_one_fd(fd, events)` を追加（内部 `epoll_poll_fd`
   をそのまま公開。regular/pipe/timerfd/memfd/signalfd/socket/eventfd を
   網羅。EPOLL* ビット＝POLL* ビット）。
-- `Kernel/Compat/Linux/Syscall_LinuxCompat.c`: `linux_poll_common` /
+- `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c`: `linux_poll_common` /
   `linux_ppoll` を実装し `LINUX_SYS_POLL`(7) / `LINUX_SYS_PPOLL`(271) を
   dispatch に配線。pollfd 集合を 1 回だけノンブロッキング走査 → ready が
   あれば `revents` を書き戻して件数を返す。無くて timeout≠0 なら
@@ -1136,7 +1136,7 @@ W1（`cannot open display`）到達を受けて、**実ウィンドウ表示**�
 - **K4**: ネイティブ AF_UNIX syscall（220–229）は既存。`SYSCALL_MEMFD_SHM_HANDLE`
   (269) を新設 — ネイティブプロセスが SCM_RIGHTS で受け取った memfd を
   `os_shared_memory_map()` するためのハンドル取得。`os_memfd_shm_handle()`
-  ラッパを `Userland/API/Memory.h` に追加。
+  ラッパを `Userland/API/Source/Memory.h` に追加。
 - **K5 poll が AF_UNIX を認識**（`Syscall_Epoll.c` / `UnixSocket.c`）:
   `epoll_poll_fd` の fd 種別スイッチが `0x8000+` を拾わず `EPOLLERR` を
   返していた → `unix_socket_poll()` を新設し配線。これが無いと

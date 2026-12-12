@@ -14,8 +14,11 @@ architecture and `ImplusOS/Makefile` for how the pieces are wired together).
 
 ```
 Docs/
-├── Source/    All source for this component, structure preserved from ImplusOS
-└── README.md  This file
+├── Architecture/  subsystem reference documents
+├── Others/        refactor plans, TODOs, GPU notes, release templates
+├── Images/        documentation images
+├── OSS_License/   third-party license texts
+└── README.md      this file
 ```
 
 See `Architecture/` for subsystem write-ups (kernel, VFS, network stack,

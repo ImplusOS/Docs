@@ -9,7 +9,7 @@ address space per process. All kernel services are accessed via architecture-spe
 trap instructions (x86_64: `SYSCALL`; arm64: `SVC`). The init process
 (`Userland.ELF`) spawns system and user applications.
 
-## 2. Init Process (`Userland/Userland.c`)
+## 2. Init Process (`Userland/Source/Userland.c`)
 
 The init process is the first user-space process loaded by the kernel.
 
@@ -67,8 +67,8 @@ rendering), `UI.c/.h` (widget toolkit), `Theme.c/.h` (desktop theme),
 
 ### Syscall Mechanism (x86_64)
 
-All wrappers call through `Userland/Syscalls.c` which dispatches to the
-architecture-specific implementation in `libc/I_libc/src/sys/$(ARCH)/hal_syscall.c`
+All wrappers call through `Userland/Source/Syscalls.c` which dispatches to the
+architecture-specific implementation in `libc/I_libc/Source/src/sys/$(ARCH)/hal_syscall.c`
 (x86_64: `syscall` instruction; arm64: `SVC #0`). The x86_64 implementation:
 
 ```c
@@ -90,7 +90,7 @@ static inline uint64_t syscall6(uint64_t num, uint64_t a1, uint64_t a2,
 
 The arm64 variant uses `SVC #0` with the syscall number in register `X8` and
 arguments in `X0`–`X5`. The arch-specific implementation lives in
-`libc/I_libc/src/sys/$(ARCH)/hal_syscall.c`.
+`libc/I_libc/Source/src/sys/$(ARCH)/hal_syscall.c`.
 
 ## 4. POSIX Compatibility Layer (`libc/I_libc/Source/src/posix.c`)
 
@@ -159,7 +159,7 @@ Userland/Application/
 ### Build System
 
 Each application `Makefile` is `include ../../AppCommon.mk`
-(i.e. `Userland/AppCommon.mk`), which provides the common objects (libc,
+(i.e. `Userland/Source/AppCommon.mk`), which provides the common objects (libc,
 `Syscalls.c`, `Userland/API/*` helpers, `Library/` crypto/unicode).
 
 ### Application ELF Loading
@@ -390,7 +390,7 @@ is logged to COM1 on every boot.
 The generic host for a foreign X11 program: it creates a window, brings up (or
 joins) Xorg with that window's backing store as the KMS scanout target, spawns
 the program as an X client and pumps input into `/dev/input/event*` — all of
-which is `Userland/API/XSession.c`. It takes
+which is `Userland/API/Source/XSession.c`. It takes
 
 ```
 [Title|][WxH|]/usr/bin/program --flags
@@ -530,9 +530,9 @@ Additional POSIX-compatible headers:
 - `dirent.h`, `poll.h`
 
 The architecture-specific trap sequence is in
-`libc/I_libc/src/sys/{x86_64,arm64}/hal_syscall.c`.
+`libc/I_libc/Source/src/sys/{x86_64,arm64}/hal_syscall.c`.
 
-## 9. Linker Script (`Userland/Userland.ld`)
+## 9. Linker Script (`Userland/Source/Userland.ld`)
 
 The userland linker script is shared across architectures and sets:
 - Entry point: `_start`

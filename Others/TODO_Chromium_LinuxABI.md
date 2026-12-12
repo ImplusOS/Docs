@@ -1,5 +1,11 @@
 # ImplusOS に Chromium を実用動作させるための TODO リスト
 
+> **2026-12-12 現行設定の追記:** プロセス上限は
+> `OS_CONFIG_PROCESS_MAX_COUNT=1024`、システム全体 fd 上限は
+> `OS_CONFIG_FILE_MAX_FD=8192`、`KERNEL_COW_FORK=1` である。
+> Linuxランタイムは `Vendor/LinuxRuntime/` からステージされ、
+> arm64 も TCG/HVF のQEMU virtでデスクトップまで起動確認済み。
+
 > **現況追記 (2026-09-06) — QEMU 実起動でのヘッドレス bring-up:**
 >
 > この日、初めて **QEMU 実機起動での逐次デバッグ**ができた（KVM 有効）。
@@ -64,9 +70,9 @@
 
 > **現況追記 (2026-08-29):**
 > - Linux ABI 互換レイヤーの実体は P6 リファクタで移動済み。現在のパスは
->   **`Kernel/Compat/Linux/Syscall_LinuxCompat.c`**（本文中の
->   `Kernel/Core/syscall/Syscall_LinuxCompat.c` は旧パス）。ABI 判定は
->   `Kernel/Core/elf/ELF_Loader.c`、ディスパッチ分岐は `compat_registry`
+>   **`Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c`**（本文中の
+>   `Kernel/Source/Core/syscall/Syscall_LinuxCompat.c` は旧パス）。ABI 判定は
+>   `Kernel/Source/Core/elf/ELF_Loader.c`、ディスパッチ分岐は `compat_registry`
 >   経由（`Docs/Architecture/Compat_Layers.md` 参照）。
 > - **本ツリーには `libc/glibc` サブモジュールも `chrome-linux/` も存在しない。**
 >   本文の §9 以降が前提とする glibc 同梱・ビルド済み Chromium 同梱
@@ -75,7 +81,7 @@
 >   実装（バケット A + 一部 B/C、`OS_CONFIG_FILE_MAX_FD=256` 等）は反映済み。
 > - QEMU での実起動完走テストは未実施のまま。
 
-> 対象: `Kernel/Compat/Linux/Syscall_LinuxCompat.c` を中心とする Linux ABI 互換レイヤー
+> 対象: `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` を中心とする Linux ABI 互換レイヤー
 > 前提: x86-64 Long Mode + UEFI ブート、モノリシックカーネル、SYSCALL/SYSRET ABI
 > 本ドキュメントの調査基準日: 2026-08-20
 > 最終更新: 2026-08-28 — バケット A（自己完結型 syscall）を実装しカーネルをコンパイル検証、glibc 2.41 を `libc/glibc` に submodule 化しフルビルド完走（§9）。バケット B/C は根拠を明記して見送り（§4ter）。追加で `FUTEX_LOCK_PI`/`UNLOCK_PI`（§3.6）、`-DLINUX_SYSCALL_TRACE` syscall トレース（§6）、glibc 用 `/etc` テキストファイル群（§9.2）を実装。
@@ -97,12 +103,12 @@
 > - **バケット B / COW fork**: 実装（`Memory_Main` に物理ページ参照カウント配列＋`pmm_page_ref_*`、`Paging_Main` に `paging_cow_clone_user_range`／`paging_handle_cow_fault`＋`PAGE_COW`(bit11)、`IDT_Main` の PF ハンドラに write フォルト時の COW フック、`process_clone_address_space` の Linux ABI 経路で COW clone→失敗時は従来の eager copy にフォールバック）。**`KERNEL_COW_FORK`（`kernel/config.h`）で切替、既定 0（無効）**。理由: PTE エイリアス＋SMP TLB コヒーレンシ＋物理アロケータを同時に触る変更で、この環境では QEMU 起動検証ができないため。`-DKERNEL_COW_FORK=1` でフルビルド・`-Werror` 通過は確認済み。有効化は実機/QEMU 検証後。
 > - **バケット B / MAP_SHARED（ファイル）ライトバック**: `Syscall_LinuxCompat.c` に登録表（`g_linux_mshared`、96 エントリ、専用 spinlock）を追加。書込可能な `mmap(MAP_SHARED, <file>)` を記録し（fd を dup して保持）、`msync(2)`（番号 26、新規）と `munmap(2)` と プロセス終了時に領域内容を `linux_pwrite64` でファイルへ書き戻す。**プロセス間ライブ・コヒーレンシは無い**（page cache が無いため）—単一ライタの「mmap 経由のファイル書き込み」が成立するだけ。Chromium が依存する共有メモリ（memfd/`/dev/shm`）は tmpfs 実体で従来どおりコヒーレント。
 > - **バケット C / タイムゾーン**: `EtcFS.c` に `/etc/localtime` を追加。バイト厳密に妥当な IANA `Etc/UTC` TZif（`/usr/share/zoneinfo/Etc/UTC` の 114 バイトコピー）を静的埋め込み。不正 TZif で glibc の tzset がクラッシュするという §4ter の懸念は「妥当な実物」なら回避できる。
-> - **バケット C / フォント**: `EtcFS.c` に `/etc/fonts/fonts.conf`（fontconfig、generic family → "Noto Sans JP" マッピング、`<dir>/usr/share/fonts</dir>`）。`WITH_CHROME=1` のイメージ経路で実 TTF（`BootManager/Resource/Fonts/NotoSansJP-Regular.ttf`）を `/usr/share/fonts` にステージ。
+> - **バケット C / フォント**: `EtcFS.c` に `/etc/fonts/fonts.conf`（fontconfig、generic family → "Noto Sans JP" マッピング、`<dir>/usr/share/fonts</dir>`）。`WITH_CHROME=1` のイメージ経路で実 TTF（`BootManager/Source/Resource/Fonts/NotoSansJP-Regular.ttf`）を `/usr/share/fonts` にステージ。
 > - **ビルド済み Chromium の同梱**: `Userland/Application/com.ImplusOS.chrome/`（新規、ビルドせず repo ルートの `chrome-linux/` をステージするだけ）。`WITH_CHROME=1 make image` で APP_DIRS に加わり `/Userland/com.ImplusOS.chrome/` に展開、`WITH_GLIBC=1` を強制、`INSTALL_DISK_IMAGE_SIZE_MB` を 1536 に拡大、Noto フォントを配置。`chrome-headless` ランチャ／`run.txt`／`README.md` を同梱。既定 `make` は不変（560MB を既定経路に入れない）。
 > - **バケット C / P2 GUI**: プリビルドバイナリに対しては **`--headless=new` が唯一の現実的経路**（カスタム Ozone プラットフォームは Chromium 本体を再ビルドしないと足せない＝~100GB のソースツリーが必要でこの環境には無い）。ランチャは `--no-sandbox --disable-gpu --use-gl=swiftshader --no-zygote --single-process --headless=new` を既定にした。
 >
 > 追記 2026-08-28（第4セッション、ユーザ指示「Userland 起動 15 秒後に Chrome を自動起動」「WM の Applist にも追加」「実際に起動するかテスト」）:
-> - **自動起動**: `Userland/Userland.c` の `_start` 末尾で WM/sysnotif 起動後に `sleep_ms(15000)` → `chrome-launch.ELF` を `process_spawn`（存在しなければ静かにスキップ）。
+> - **自動起動**: `Userland/Source/Userland.c` の `_start` 末尾で WM/sysnotif 起動後に `sleep_ms(15000)` → `chrome-launch.ELF` を `process_spawn`（存在しなければ静かにスキップ）。
 > - **WM Applist**: `apps.list` と `WM_Assets.c` の `default_apps[]` に「Chrome (headless)」を追加（`/Userland/com.ImplusOS.chrome/chrome-launch.ELF`、バッジ `CH`）。
 > - **ネイティブランチャ**: `Userland/Application/com.ImplusOS.chrome/chrome-launch.c`（新規、ビルドする）。`process_spawn` は引数を 1 個しか渡せないため、この小さなネイティブ ELF が `execve("/Userland/com.ImplusOS.chrome/chrome", argv, envp)` でヘッドレスのフルコマンドライン＋環境（HOME/XDG_*=/dev/shm、LD_LIBRARY_PATH=/lib64:/usr/lib:/Userland/com.ImplusOS.chrome、LANG/LC_ALL=C、TZ=UTC、FONTCONFIG_PATH=/etc/fonts）を渡す。
 > - **ELF ローダの前提バグを 2 件修正**（Chrome を読む前に必ず踏む）:
@@ -125,7 +131,7 @@
 Chromium (Linux ネイティブ ELF, glibc 依存)
   │  syscall (番号は x86_64 Linux ネイティブ)
   ▼
-Kernel/Core/syscall/Syscall_LinuxCompat.c   … Linux ディスパッチ (88 syscall 実装)
+Kernel/Source/Core/syscall/Syscall_LinuxCompat.c   … Linux ディスパッチ (88 syscall 実装)
   ▼
 Kernel ネイティブ API (VFS / Process / TCP / epoll / futex …)
 ```
@@ -174,7 +180,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 
 ### 3.1 リソース上限の拡張
 
-- [x] **FD テーブル拡張**: `OS_CONFIG_FILE_MAX_FD` を 32→256 に引き上げ済み（`Kernel/include/kernel/config.h`）。`prlimit64`/`getrlimit` の `RLIMIT_NOFILE` 報告値も実値(256)に連動させた（`Syscall_LinuxCompat.c`）。`Syscall_Socket.c` の `SOCKET_FD_BASE`(512) はこのグローバル fd テーブルと衝突しないことをコメントで明記。`Userland/POSIX` 側は元々 1024 エントリで対応済み。
+- [x] **FD テーブル拡張**: `OS_CONFIG_FILE_MAX_FD` を 32→256 に引き上げ済み（`Kernel/Source/include/kernel/config.h`）。`prlimit64`/`getrlimit` の `RLIMIT_NOFILE` 報告値も実値(256)に連動させた（`Syscall_LinuxCompat.c`）。`Syscall_Socket.c` の `SOCKET_FD_BASE`(512) はこのグローバル fd テーブルと衝突しないことをコメントで明記。`Userland/POSIX` 側は元々 1024 エントリで対応済み。
 - [x] **プロセス上限引き上げ**: `OS_CONFIG_PROCESS_MAX_COUNT` を 64→256 に引き上げ済み。`g_process_spaces_static`/`WaitQueue` 等は元々この定数でサイズを取っているため追随。
 - [x] **スレッド上限・スタック拡張**: スレッドスタックを 1MB→8MB に拡張（`ProcessManager_Create.c PROCESS_THREAD_STACK_SIZE`）。heap 直下からの割当設計はレビュー済み（プロセス上限256・8MBスタックでも heap 領域(約29.75GB)に対して十分小さく安全）。TLS キー数の引き上げは未着手。
 - [x] **RLIMIT_AS の実態整合**: 実効的な mmap 上限が無いため `RLIMIT_AS`/`RLIMIT_DATA`/`RLIMIT_RSS`/`RLIMIT_MEMLOCK` を `RLIM_INFINITY` 報告に変更。`prlimit64` の setrlimit 方向(`new_limit != 0`)も従来は `ENOTSUP` で失敗していたのを黙って受理するよう修正（glibc/Chromium 起動時の `setrlimit(RLIMIT_CORE, 0)` 等を通すため）。
@@ -189,9 +195,9 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 
 ### 3.3 疑似ファイルシステム（procfs / devfs / tmpfs）
 
-- [x] **devfs (/dev)**: `Kernel/Core/vfs/DevFS.c` を追加し `/dev/null,zero,full,urandom,random,tty` を実装、`/dev` prefix で `vfs_mount`。stat() は `S_IFCHR` を返すよう `Syscall_LinuxCompat.c` を調整。既知の制約: 各デバイスは `vfs_file_t.size` が uint32_t のため疑似的に 64MB の「ストリーム長」を持つ near-unbounded 実装（真の無限ストリームではない）。`/dev/urandom` は 4KB 未満の短い read が同一 fd 内の同じ read-through キャッシュ窓に収まると同一乱数バイト列を返し得る（`Syscall_File.c` の汎用キャッシュ層に起因、既知の制限としてコード内コメントに明記）。
-- [x] **tmpfs + /dev/shm**: `Kernel/Core/vfs/TmpFS.c` を追加、`/dev/shm` にマウント。malloc/realloc ベースのフラットな名前空間（サブディレクトリ非対応）。
-- [x] **procfs (/proc)**: `Kernel/Core/vfs/ProcFS.c` を追加。実装済み: `/proc/self/{maps,status,stat,cmdline}`、`/proc/self/exe` と `/proc/self/fd/<n>`（`readlink`/`readlinkat` 経由、fd/N は元パスを保持していないため `anon_inode:[...]` プレースホルダ）、`/proc/meminfo`, `/proc/cpuinfo`, `/proc/stat`, `/proc/version`, `/proc/sys/kernel/random/boot_id`, `/proc/sys/vm/overcommit_memory`。制約: 自プロセス(`self`または自分のpid)のみ対応、他プロセスの `/proc/<pid>/...` は非対応。`/proc` ディレクトリ自体の列挙(opendir/readdir)は未実装。内容は open() 時に一度生成される（Linuxのような「readのたびに再生成」ではない）。
+- [x] **devfs (/dev)**: `Kernel/Source/Core/vfs/DevFS.c` を追加し `/dev/null,zero,full,urandom,random,tty` を実装、`/dev` prefix で `vfs_mount`。stat() は `S_IFCHR` を返すよう `Syscall_LinuxCompat.c` を調整。既知の制約: 各デバイスは `vfs_file_t.size` が uint32_t のため疑似的に 64MB の「ストリーム長」を持つ near-unbounded 実装（真の無限ストリームではない）。`/dev/urandom` は 4KB 未満の短い read が同一 fd 内の同じ read-through キャッシュ窓に収まると同一乱数バイト列を返し得る（`Syscall_File.c` の汎用キャッシュ層に起因、既知の制限としてコード内コメントに明記）。
+- [x] **tmpfs + /dev/shm**: `Kernel/Source/Core/vfs/TmpFS.c` を追加、`/dev/shm` にマウント。malloc/realloc ベースのフラットな名前空間（サブディレクトリ非対応）。
+- [x] **procfs (/proc)**: `Kernel/Source/Core/vfs/ProcFS.c` を追加。実装済み: `/proc/self/{maps,status,stat,cmdline}`、`/proc/self/exe` と `/proc/self/fd/<n>`（`readlink`/`readlinkat` 経由、fd/N は元パスを保持していないため `anon_inode:[...]` プレースホルダ）、`/proc/meminfo`, `/proc/cpuinfo`, `/proc/stat`, `/proc/version`, `/proc/sys/kernel/random/boot_id`, `/proc/sys/vm/overcommit_memory`。制約: 自プロセス(`self`または自分のpid)のみ対応、他プロセスの `/proc/<pid>/...` は非対応。`/proc` ディレクトリ自体の列挙(opendir/readdir)は未実装。内容は open() 時に一度生成される（Linuxのような「readのたびに再生成」ではない）。
 - [x] **/proc/self/maps の実装**: `ProcessManager.h` の固定ユーザ空間レイアウト定数(`USER_CODE_BASE/LIMIT`, `USER_HEAP_BASE`, `USER_STACK_BASE/TOP`)と `process_get_heap_cursor()` から3行（code/heap/stack）を合成。新規ヘルパ `process_count_threads()` を追加し `/proc/self/status` の `Threads:` に使用。
 
 ### 3.4 epoll の実イベント駆動化（最優先）
@@ -212,7 +218,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 
 ### 3.6 スレッド・TLS・futex
 
-- [x] **futex の拡張** (`Kernel/Core/syscall/Syscall_Futex.c`):
+- [x] **futex の拡張** (`Kernel/Source/Core/syscall/Syscall_Futex.c`):
   - [x] `FUTEX_WAKE_OP` — 実装済み(オペコード/比較のデコードとuaddr2への原子更新)。
   - [x] `FUTEX_REQUEUE` / `FUTEX_CMP_REQUEUE` — 実装済み。
   - [x] `FUTEX_PRIVATE_FLAG` の受理と無視 — 元々 `FUTEX_CMD_MASK` で自動的にマスクされ実装済みだった(見落とし修正: doc記載の未実装は誤りだった)。
@@ -224,7 +230,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 ### 3.7 ネットワーク
 
 - [x] **UDP ソケット**: `Syscall_Socket.c` に `SOCKET_TYPE_DGRAM` を追加(既存の `Network/udp/UDP.c` のユーザ向けAPIを利用)。`socket(AF_INET,SOCK_DGRAM)`/`bind`/`connect`(デフォルト送信先の記録のみ、ハンドシェイク無し)/`sendto`/`recvfrom`(実際の送信元IP/ポートを`udp_user_recv`のヘッダから復元して報告)/`send`/`recv`(connect済みの場合のデフォルト送信先を使用)/`close`(UDPバインディング解放)を実装。`FIONREAD`/`poll`もUDPキューの件数を反映するよう更新。新規ヘルパ `udp_user_available()` を `UDP.c` に追加。
-- [x] **AF_UNIX ソケット**: 調査の結果、`Kernel/Drivers/Client/UnixSocket/UnixSocket.c` に SCM_RIGHTS(fd受け渡し)対応込みの実装が**既に存在**していたが、ネイティブABI経由のみでLinux ABI側には未接続だった状態を発見・修正。`socket(AF_UNIX,...)`/`bind`/`connect`/`listen`/`accept`/`send`/`recv`/`close` をfd範囲(`UNIX_SOCK_FD_BASE`=0x8000)またはsockaddrのfamilyで振り分けて接続。新規 `unix_socket_pair()` を追加し `socketpair`(Linux番号53、AF_UNIX)を実装。**副次的に発見・修正した既存バグ**: Linux ABIの`close()`が`syscall_socket_close()`(TCP/UDP)を一度も呼んでおらず、ソケットfdをclose()してもTCP接続もソケットテーブルスロットも解放されていなかった(プロセス終了時の一括クリーンアップでのみ解放)。既知の制約: UnixSocket.c自体に所有プロセスチェックが無い(fd番号さえ分かれば他プロセスのUnixソケットを操作できてしまう、既存コードの制約でありこの変更では未修正)。`sendmsg`/`recvmsg`(Linux番号46/47、SCM_RIGHTS込み)もAF_UNIX向けに接続した。接続時に**既存のバグを発見・修正**: `unix_socket_sendmsg`/`recvmsg`内部の`msghdr`パース用ローカル構造体が `msg_iovlen`/`msg_controllen` を`uint32_t`(4バイト)と誤って仮定していたが、実際のglibc ABI(x86-64)ではどちらも`size_t`(8バイト)であり、そのままでは実際のglibc生成`struct msghdr`を渡すとフィールドが4バイトずれて誤読される状態だった。オフセット/サイズを実ABIに合わせて修正済み。トップレベルの`msghdr`構造体自体はサイズ検証しているが、`msg_iov`/`msg_control`が指す先のバッファ検証は無い(`unix_socket_sendmsg`/`recvmsg`側の既存の制約、今回は未修正)。
+- [x] **AF_UNIX ソケット**: 調査の結果、`Kernel/Source/Drivers/Client/UnixSocket/UnixSocket.c` に SCM_RIGHTS(fd受け渡し)対応込みの実装が**既に存在**していたが、ネイティブABI経由のみでLinux ABI側には未接続だった状態を発見・修正。`socket(AF_UNIX,...)`/`bind`/`connect`/`listen`/`accept`/`send`/`recv`/`close` をfd範囲(`UNIX_SOCK_FD_BASE`=0x8000)またはsockaddrのfamilyで振り分けて接続。新規 `unix_socket_pair()` を追加し `socketpair`(Linux番号53、AF_UNIX)を実装。**副次的に発見・修正した既存バグ**: Linux ABIの`close()`が`syscall_socket_close()`(TCP/UDP)を一度も呼んでおらず、ソケットfdをclose()してもTCP接続もソケットテーブルスロットも解放されていなかった(プロセス終了時の一括クリーンアップでのみ解放)。既知の制約: UnixSocket.c自体に所有プロセスチェックが無い(fd番号さえ分かれば他プロセスのUnixソケットを操作できてしまう、既存コードの制約でありこの変更では未修正)。`sendmsg`/`recvmsg`(Linux番号46/47、SCM_RIGHTS込み)もAF_UNIX向けに接続した。接続時に**既存のバグを発見・修正**: `unix_socket_sendmsg`/`recvmsg`内部の`msghdr`パース用ローカル構造体が `msg_iovlen`/`msg_controllen` を`uint32_t`(4バイト)と誤って仮定していたが、実際のglibc ABI(x86-64)ではどちらも`size_t`(8バイト)であり、そのままでは実際のglibc生成`struct msghdr`を渡すとフィールドが4バイトずれて誤読される状態だった。オフセット/サイズを実ABIに合わせて修正済み。トップレベルの`msghdr`構造体自体はサイズ検証しているが、`msg_iov`/`msg_control`が指す先のバッファ検証は無い(`unix_socket_sendmsg`/`recvmsg`側の既存の制約、今回は未修正)。
 - [x] **非ブロッキング connect の失敗検出**: `tcp_connect` は実は非ブロッキング(SYN を撃って即 return、状態は `SYN_SENT`)。ソケット層に O_NONBLOCK 追跡を新設(`kernel_socket_t.nonblocking`)—socket fd は `FILE_MAX_FD`(256)外の `SOCKET_FD_BASE`(512)帯にあるため `syscall_file_get_status_flags` が常に EFAULT を返し、**従来 `ioctl(FIONBIO)`/`fcntl(F_SETFL)` がソケットに対して失敗していた**のを修正(`syscall_socket_fd_in_range`/`syscall_socket_set_nonblocking`/`syscall_socket_get_status_flags`)。非ブロッキング TCP `connect` は `EINPROGRESS`(-115) を返し、以後 `tcp_poll` が `SYN_SENT` 中は POLLOUT を返さず/`CLOSED` で POLLERR、`SO_ERROR` が `ECONNREFUSED`/`ETIMEDOUT` を合成(既存)。`SOCK_NONBLOCK`(socket 生成時) と `accept4`(288, `SOCK_NONBLOCK` 適用) を実装。非ブロッキング `recv` は接続が生きたまま空バッファのとき `0`(EOF 誤認) ではなく `EAGAIN` を返す(`tcp_poll` で FIN 未着を判定)。同様に peer 切断済み `send` は EIO ではなく `EPIPE`。
 - [x] IPv6 は **明示的に無視**(EAFNOSUPPORT)。`linux_socket_create`/`linux_copy_sockaddr_in`/`linux_copy_sockaddr_un` は AF_INET/AF_UNIX 以外の family を全て `EAFNOSUPPORT` で弾く（AF_INET6=10 含む）。Chromium 側は `--host-resolver-rules` 等で IPv4 のみ構成。
 
@@ -248,8 +254,8 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 - [x]/[ ] **動的リンク対応**: 調査の結果、`ELF_Loader.c` の PT_INTERP 処理(インタプリタELFを`elf_loader_load_from_path`で再帰ロードし、そのentryをプロセスentryとして採用)は**既に完全に機能する状態**であることを確認。共有ライブラリの検索・mmap・シンボル解決は ld.so 自身がユーザ空間で(本セッションで整備した openat/mmap(MAP_FIXED込み)/mprotect/brk 等の既存syscallを使って)行うものであり、カーネル側に追加のコード変更は不要と判断した。残る作業は「実物の `ld-linux-x86-64.so.2`/`libc.so.6` バイナリをブートイメージに配置する」というパッケージング作業であり、これはコード変更ではなく外部バイナリの入手・ライセンス上の判断(配布可否)が絡むため、ユーザーの判断を要するとして本セッションでは見送った。
 - [x] **execve の改善(一部)**: 相対パスの解決(CWD基準)は既に実装済みで確認した。**PATH探索は実はカーネルの責務ではない**(Linuxの生execve(2)もPATH探索をしない。execvp()がユーザ空間のlibcでPATH探索してから素のexecve()を呼ぶ設計であり、doc記載は誤解を含んでいた可能性がある)。argv/envpのサイズ上限は`EXECVE_STRTOTAL_MAX`/`EXECVE_ARG_MAX`で既にガードされていることを確認。
 - [x] `#!`(shebang)解釈: `process_execve` で対象ファイル先頭 2 バイトが `#!` なら 1 行目からインタプリタ(＋任意の 1 引数、Linux 同様に空白以降を丸ごと 1 引数)を取り、`argv` を `[interp, (arg,) script_path, 元 argv[1..]]` に組み替えてインタプリタへ再ターゲット。解釈は 1 段のみ(`#!/bin/sh` → `/bin/sh` が ELF、の典型ケース。ネストしたスクリプトインタプリタは ELF ローダの「exec format error」になる)。Chromium 本体には無関係だが busybox/dash 系ヘルパスクリプトで有用。
-- [x] **/etc/hosts と /etc/resolv.conf**: `Kernel/Core/vfs/EtcFS.c` を追加(動的生成方式、doc記載の代替案を採用)。`/etc` prefix でマウント。`OS_CONFIG_NET_IPV4_ADDR`/`GATEWAY`(kernel/config.h)から実際の設定値を反映。resolv.confのnameserverはgateway(デフォルト10.0.2.2 = QEMU usermodeネットワーキングの内蔵DNSプロキシ)を使用。
-- [x] **フォント**: `EtcFS.c` に `/etc/fonts/fonts.conf`（fontconfig、generic family → "Noto Sans JP"、`<dir>/usr/share/fonts</dir>`）。実 TTF は `BootManager/Resource/Fonts/NotoSansJP-Regular.ttf`（5.4MB、Latin+JP）を `WITH_CHROME=1` イメージ経路で `/usr/share/fonts` に配置。Skia/Chromium の generic family 解決に十分。CJK 以外の広範なカバレッジが要る場合は追加フォントを同ディレクトリに置くだけ。
+- [x] **/etc/hosts と /etc/resolv.conf**: `Kernel/Source/Core/vfs/EtcFS.c` を追加(動的生成方式、doc記載の代替案を採用)。`/etc` prefix でマウント。`OS_CONFIG_NET_IPV4_ADDR`/`GATEWAY`(kernel/config.h)から実際の設定値を反映。resolv.confのnameserverはgateway(デフォルト10.0.2.2 = QEMU usermodeネットワーキングの内蔵DNSプロキシ)を使用。
+- [x] **フォント**: `EtcFS.c` に `/etc/fonts/fonts.conf`（fontconfig、generic family → "Noto Sans JP"、`<dir>/usr/share/fonts</dir>`）。実 TTF は `BootManager/Source/Resource/Fonts/NotoSansJP-Regular.ttf`（5.4MB、Latin+JP）を `WITH_CHROME=1` イメージ経路で `/usr/share/fonts` に配置。Skia/Chromium の generic family 解決に十分。CJK 以外の広範なカバレッジが要る場合は追加フォントを同ディレクトリに置くだけ。
 - [x] **タイムゾーン**: `EtcFS.c` に `/etc/localtime` を追加。バイト厳密に妥当な IANA `Etc/UTC` TZif（システムの `/usr/share/zoneinfo/Etc/UTC` の 114 バイトそのまま）を静的埋め込みしたので、glibc の tzset / ICU が local zone を UTC に解決できる。他ゾーンが必要なら同じ方式で該当 TZif を足す。
 
 ---
@@ -302,7 +308,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 |---|---|---|
 | **COW fork** | ✅実装 / 既定無効 | 参照カウント（`Memory_Main`）＋`PAGE_COW`＋PF フック＋COW clone を実装。`KERNEL_COW_FORK`（`kernel/config.h`）で切替、既定 0。QEMU 検証後に有効化する想定。`-DKERNEL_COW_FORK=1` フルビルド／`-Werror` 通過済み。 |
 | **MAP_SHARED / ファイル mmap ライトバック** | ✅実装（制限あり） | 登録表＋`msync`(26)／`munmap`／exit での書き戻し。プロセス間ライブ・コヒーレンシは無し（page cache 不在）。匿名共有（memfd/`/dev/shm`）は tmpfs 実体で従来どおり。 **2026-12-12: ディスク上のファイルの書込可能な MAP_SHARED は共有ページになり、プロセス間で一致し exit でも書き戻す**（`Core/memory/SharedFile.c`、`Compat_Layers.md` §6.10）。 |
-| **フォント（TTF/OTF 実バイナリ）** | ✅実装 | `EtcFS.c` に `/etc/fonts/fonts.conf`。実 TTF は `BootManager/Resource/Fonts/NotoSansJP-Regular.ttf` を `WITH_CHROME=1` で `/usr/share/fonts` にステージ。 |
+| **フォント（TTF/OTF 実バイナリ）** | ✅実装 | `EtcFS.c` に `/etc/fonts/fonts.conf`。実 TTF は `BootManager/Source/Resource/Fonts/NotoSansJP-Regular.ttf` を `WITH_CHROME=1` で `/usr/share/fonts` にステージ。 |
 | **タイムゾーン（/etc/localtime）** | ✅実装 | 妥当な IANA `Etc/UTC` TZif（114B、システムの実体コピー）を `EtcFS.c` に静的埋め込み。 |
 | **ビルド済み Chromium の同梱** | ✅実装 | `Userland/Application/com.ImplusOS.chrome/`（ステージのみ）。`WITH_CHROME=1 make image` で `/Userland/com.ImplusOS.chrome/` に展開＋glibc 自動同梱＋イメージ拡大。 |
 | **P2 / Ozone カスタムプラットフォーム** | ⛔着手不能 | プリビルドバイナリには追加不可（Chromium 本体の再ビルド＝~100GB ソースが必要、この環境に無い）。プリビルドに対しては `--headless=new` が唯一の経路。 |
@@ -314,11 +320,11 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 
 実装済み。構成:
 
-- `Kernel/MemoryManagement/Memory_Main.c` — 物理ページ 1 バイト参照カウント配列（`memory_init_page_refcounts()` でヒープ確保後に arm、`pmm_page_ref_inc/dec/get`）。`free_page()` は refcount ≥2 のフレームを即解放せず参照だけ落とす。規約: 0/1 = 単独所有、2 = 共有開始。255 で飽和（そのフレームは以後回収しない＝稀なリーク）。
-- `Kernel/Arch/x86_64/mmu/Paging_Main.c` — `PAGE_COW`(bit11)。`paging_cow_clone_user_range()` は present な user ページを子へ read-only 共有＋refcount++、書込可だった親 PTE を RO+COW にダウングレード、最後に `smp_tlb_shootdown_all()`。`PAGE_EXTERNAL`（共有メモリ/MMIO）ページは従来どおり deep copy。`paging_handle_cow_fault()` は write フォルトで、最後の所有者なら RW を戻すだけ、そうでなければ新フレームへコピーして `free_page(old)`。
-- `Kernel/Arch/x86_64/cpu/IDT_Main.c` — PF ハンドラの `PF_USER` 経路先頭（swap/SIGSEGV より前）で write フォルト時に `paging_handle_cow_fault()`。
-- `Kernel/Core/process/ProcessManager_Create.c` — `process_clone_address_space()` の Linux ABI 経路で COW clone を試み、失敗時は従来の `paging_copy_present_user_range()` にフォールバック。
-- `Kernel/Core/kernel_main.c` — heap 初期化直後に `memory_init_page_refcounts()`。
+- `Kernel/Source/MemoryManagement/Memory_Main.c` — 物理ページ 1 バイト参照カウント配列（`memory_init_page_refcounts()` でヒープ確保後に arm、`pmm_page_ref_inc/dec/get`）。`free_page()` は refcount ≥2 のフレームを即解放せず参照だけ落とす。規約: 0/1 = 単独所有、2 = 共有開始。255 で飽和（そのフレームは以後回収しない＝稀なリーク）。
+- `Kernel/Source/Arch/x86_64/mmu/Paging_Main.c` — `PAGE_COW`(bit11)。`paging_cow_clone_user_range()` は present な user ページを子へ read-only 共有＋refcount++、書込可だった親 PTE を RO+COW にダウングレード、最後に `smp_tlb_shootdown_all()`。`PAGE_EXTERNAL`（共有メモリ/MMIO）ページは従来どおり deep copy。`paging_handle_cow_fault()` は write フォルトで、最後の所有者なら RW を戻すだけ、そうでなければ新フレームへコピーして `free_page(old)`。
+- `Kernel/Source/Arch/x86_64/cpu/IDT_Main.c` — PF ハンドラの `PF_USER` 経路先頭（swap/SIGSEGV より前）で write フォルト時に `paging_handle_cow_fault()`。
+- `Kernel/Source/Core/process/ProcessManager_Create.c` — `process_clone_address_space()` の Linux ABI 経路で COW clone を試み、失敗時は従来の `paging_copy_present_user_range()` にフォールバック。
+- `Kernel/Source/Core/kernel_main.c` — heap 初期化直後に `memory_init_page_refcounts()`。
 
 **すべて `#if KERNEL_COW_FORK`（`kernel/config.h`、既定 0）でガード**。無効時は参照カウント表すら確保せず、`free_page()` の追加分岐も no-op（`g_page_refcount==NULL`）。`-DKERNEL_COW_FORK=1` でフルビルド・`-Werror` 通過を確認済み。**既定 0 の理由**: PTE エイリアス＋SMP TLB コヒーレンシ＋物理アロケータを同時に触るため、QEMU 起動検証ができないこの環境で既定 ON にするのは危険。実機/QEMU で fork 多用ワークロード（zygote→renderer）を確認してから 1 にする。既知の弱点: clone と exit の同時進行で稀にフレームを 1 枚リークしうる（破壊ではない）。huge page (2MiB) 領域は COW せず deep copy にフォールバック。
 
@@ -329,7 +335,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 > **プリビルド Chromium が前提のこのタスクでは、カスタム Ozone プラットフォームは実装不能**（Chromium 本体の再ビルド＝~100GB ソースが必要で、この環境に無い）。`chrome-linux/chrome` が持つ Ozone バックエンドは headless / X11 / Wayland のみ。したがって GUI 経路は **`--headless=new`（`chrome-headless` ランチャの既定）** のみ。以下は「ImplusOS 用 Chromium を将来自前ビルドする」場合の設計メモとして残す。
 
 - [~] **headless での安定化**: `chrome-headless` ランチャ（`Userland/Application/com.ImplusOS.chrome/`）が `--headless=new --no-sandbox --disable-gpu --use-gl=swiftshader --no-zygote --single-process` で起動。DOM/ネットワーク/JS の実挙動確認は QEMU 起動が前提で未。
-- [ ] **Ozone カスタムプラットフォームの設計**: ⛔プリビルドには足せない。自前ビルド時に `ui/ozone/platform/implusos` を新設し `Userland/API/Window.h`/`Graphics.h` へブリッジ。
+- [ ] **Ozone カスタムプラットフォームの設計**: ⛔プリビルドには足せない。自前ビルド時に `ui/ozone/platform/implusos` を新設し `Userland/API/Source/Window.h`/`Graphics.h` へブリッジ。
 - [~] **SwiftShader**: `libvk_swiftshader.so` / `libGLESv2.so` / `libEGL.so` は `chrome-linux/` に同梱済み。ランチャは `--use-gl=swiftshader --use-angle=swiftshader` 指定。
 - [ ] **入力**: ⛔同上（Ozone InputBackend は本体ビルドが必要）。
 - [ ] **ネイティブ DRM/EVDEV syscall と Ozone の統合**: ⛔同上。
@@ -342,7 +348,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 > QEMU でのブート検証がこの環境の対象外のため、以下は「コードは書けるが緑にできない」もの中心。§9 の glibc 移植が緑判定の前提。
 
 - [ ] **Linux ABI テストバイナリ一式**: 静的・動的 PIE の最小 ELF、getpid/statx/clock_gettime/futex/シグナル/スレッドの網羅テスト。
-- [x] **syscall トレース**: 実装済み。`Kernel/Compat/Linux/Syscall_LinuxCompat.c` の `linux_syscall_dispatch` に `LINUX_TRACE_ENTER`/`LINUX_TRACE_EXIT` を追加。`-DLINUX_SYSCALL_TRACE` 付きでカーネルをビルドすると、全 Linux-ABI syscall の「番号・6引数・戻り値」を COM1 に出力（`[lx] #<num> (<a1>,...,<a6>)` と `[lx] #<num> = <ret>`、いずれも16進）。マクロ未定義時はゼロコスト。allocation-free / lock-free で raw syscall 経路から安全に呼べる。ビルド例: `make kernel` の CFLAGS に `-DLINUX_SYSCALL_TRACE` を足すか、`CI=1` を使わずに `arch.mk` に一時追加。
+- [x] **syscall トレース**: 実装済み。`Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` の `linux_syscall_dispatch` に `LINUX_TRACE_ENTER`/`LINUX_TRACE_EXIT` を追加。`-DLINUX_SYSCALL_TRACE` 付きでカーネルをビルドすると、全 Linux-ABI syscall の「番号・6引数・戻り値」を COM1 に出力（`[lx] #<num> (<a1>,...,<a6>)` と `[lx] #<num> = <ret>`、いずれも16進）。マクロ未定義時はゼロコスト。allocation-free / lock-free で raw syscall 経路から安全に呼べる。ビルド例: `make kernel` の CFLAGS に `-DLINUX_SYSCALL_TRACE` を足すか、`CI=1` を使わずに `arch.mk` に一時追加。
 - [ ] **glibc の直接実行**: 自前 libc ではなく実 glibc でコンパイルしたバイナリ（`/bin/busybox`、`/bin/dash` 等）の実行を最初のベンチマークにする。→ §9 で glibc を submodule 化しクロスビルド経路を整備済み。実バイナリのイメージ配置とブート確認が次段。
 - [ ] **メモリ・FD 使用量の計測**: Chromium 各プロセスの VmSize/スレッド数/FD 数を監視。
 - [ ] **性能計測**: フォーク時間、mmap スループット、epoll レイテンシ（COW 導入効果の確認）。
@@ -366,20 +372,20 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 
 | ファイル | 役割 |
 |---|---|
-| `Kernel/Core/syscall/Syscall_LinuxCompat.c` | Linux ABI ディスパッチ本体 (88 syscall) |
-| `Kernel/Core/syscall/Syscall_Dispatch.c` | ABI 分岐 + ネイティブディスパッチ |
-| `Kernel/Core/syscall/Syscall_Epoll.c` | epoll/eventfd (要再設計) |
-| `Kernel/Core/syscall/Syscall_Futex.c` | futex (要拡張) |
-| `Kernel/Core/syscall/Syscall_Socket.c` | socket syscall (TCP のみ) |
-| `Kernel/Core/syscall/Syscall_VM.c` | mprotect/munmap/mremap(スタブ) |
-| `Kernel/Core/syscall/Syscall_File.c` | fd テーブル/pipe/timerfd/memfd/signalfd |
-| `Kernel/Core/syscall/Syscall_Clock.c` | clock_gettime/getres |
-| `Kernel/Core/process/ProcessManager_Create.c` | fork/execve/waitpid/signal/clone |
-| `Kernel/Core/elf/ELF_Loader.c` | linux_abi 判定 + PT_INTERP |
-| `Kernel/Core/vfs/VFS.c` | VFS (procfs/devfs 追加先) |
-| `Kernel/include/kernel/config.h` | リソース上限のコンパイル時定義 |
+| `Kernel/Source/Core/syscall/Syscall_LinuxCompat.c` | Linux ABI ディスパッチ本体 (88 syscall) |
+| `Kernel/Source/Core/syscall/Syscall_Dispatch.c` | ABI 分岐 + ネイティブディスパッチ |
+| `Kernel/Source/Core/syscall/Syscall_Epoll.c` | epoll/eventfd (要再設計) |
+| `Kernel/Source/Core/syscall/Syscall_Futex.c` | futex (要拡張) |
+| `Kernel/Source/Core/syscall/Syscall_Socket.c` | socket syscall (TCP のみ) |
+| `Kernel/Source/Core/syscall/Syscall_VM.c` | mprotect/munmap/mremap(スタブ) |
+| `Kernel/Source/Core/syscall/Syscall_File.c` | fd テーブル/pipe/timerfd/memfd/signalfd |
+| `Kernel/Source/Core/syscall/Syscall_Clock.c` | clock_gettime/getres |
+| `Kernel/Source/Core/process/ProcessManager_Create.c` | fork/execve/waitpid/signal/clone |
+| `Kernel/Source/Core/elf/ELF_Loader.c` | linux_abi 判定 + PT_INTERP |
+| `Kernel/Source/Core/vfs/VFS.c` | VFS (procfs/devfs 追加先) |
+| `Kernel/Source/include/kernel/config.h` | リソース上限のコンパイル時定義 |
 | `libc/I_libc/Source/src/posix.c` | ユーザー側 POSIX 層 (FD テーブル, select/poll/fcntl) |
-| `libc/I_libc/src/posix.c` | POSIX 名ラッパー層 (4275 行) |
+| `libc/I_libc/Source/src/posix.c` | POSIX 名ラッパー層 (4275 行) |
 | `libc/I_libc/Source/src/resolv.c` | ユーザー側 DNS resolver (UDP/TCP, `getaddrinfo` の裏側) |
 | `libc/glibc/` | **glibc submodule**（upstream, pinned `glibc-2.41`） |
 | `libc/build-glibc.sh` | glibc クロスビルド／ステージングスクリプト |
@@ -389,7 +395,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 
 ## 9. glibc の移植（submodule 方式・Linux ABI ビルド）
 
-> 方針決定（ユーザ判断 2026-08-28）: **upstream glibc を無改変で submodule 化し、`x86_64-linux-gnu` としてクロスビルド**する。ImplusOS 固有の `sysdeps` port は作らない。理由: カーネルの Linux syscall 互換層（`Kernel/Compat/Linux/`）が既にジェネリックな Linux syscall を受けるため、glibc 側は「素の Linux バイナリ」として動けばよく、**カーネル依存が最小**（維持すべき glibc パッチが無く、未対応機能は互換層の `ENOSYS` として一点に集約される）。`libc/I_libc`（最小 freestanding libc）はカーネル／ネイティブ userland 用として不変。glibc は **外来 Linux バイナリ専用**。
+> 方針決定（ユーザ判断 2026-08-28）: **upstream glibc を無改変で submodule 化し、`x86_64-linux-gnu` としてクロスビルド**する。ImplusOS 固有の `sysdeps` port は作らない。理由: カーネルの Linux syscall 互換層（`Kernel/Source/Compat/Linux/`）が既にジェネリックな Linux syscall を受けるため、glibc 側は「素の Linux バイナリ」として動けばよく、**カーネル依存が最小**（維持すべき glibc パッチが無く、未対応機能は互換層の `ENOSYS` として一点に集約される）。`libc/I_libc`（最小 freestanding libc）はカーネル／ネイティブ userland 用として不変。glibc は **外来 Linux バイナリ専用**。
 
 ### 9.1 完了した作業（本セッション）
 
@@ -409,7 +415,7 @@ Chromium を ImplusOS で"実用的に"動かすための現実的な方針:
 
 - [x] **イメージへの配線（opt-in）**: `WITH_GLIBC=1 make image` で `install_payload` が `glibc_image_stage`(＝`make glibc` → `build-glibc.sh stage`)を先に走らせ、`Build/x86_64/glibc/image-stage/{lib64,usr/lib}` を install payload と OS パーティションイメージの `/lib64`・`/usr/lib` に mcopy する。**既定はオフ**(`WITH_GLIBC` 未設定なら従来どおり `all`/`image` に一切影響しない)—ドキュメントの「重い glibc ビルドを既定経路に入れない／まず QEMU で 1 本確認」方針をそのまま踏襲。`/etc/ld.so.conf` は EtcFS が供給するのでイメージには入れない。
   - 第3セッション追加: `WITH_CHROME=1` はこの `WITH_GLIBC=1` を **強制**（`override`）し、さらに `com.ImplusOS.chrome` app を APP_DIRS に追加、`INSTALL_DISK_IMAGE_SIZE_MB` を 1536 に、`NotoSansJP-Regular.ttf` を `/usr/share/fonts` にステージする。`make image` 単体（引数なし）は完全に不変。
-- [x] **ランタイム補助ファイル（テキスト分）**: `Kernel/Core/vfs/EtcFS.c` に `g_etcfs_static_files[]` を追加。`/etc/nsswitch.conf`（`files dns`）、`/etc/ld.so.conf`（`/lib64` `/usr/lib` `/usr/local/lib`）、`/etc/passwd`（root/nobody）、`/etc/group`、`/etc/host.conf`、`/etc/gai.conf`（IPv4 優先）、`/etc/shells`、`/etc/os-release` を静的生成。`/etc/hosts`・`/etc/resolv.conf` は従来どおり動的生成。
+- [x] **ランタイム補助ファイル（テキスト分）**: `Kernel/Source/Core/vfs/EtcFS.c` に `g_etcfs_static_files[]` を追加。`/etc/nsswitch.conf`（`files dns`）、`/etc/ld.so.conf`（`/lib64` `/usr/lib` `/usr/local/lib`）、`/etc/passwd`（root/nobody）、`/etc/group`、`/etc/host.conf`、`/etc/gai.conf`（IPv4 優先）、`/etc/shells`、`/etc/os-release` を静的生成。`/etc/hosts`・`/etc/resolv.conf` は従来どおり動的生成。
   - （2026-12-05 更新）固定内容の `/etc` ファイル（上記と `machine-id`・`localtime`・`fonts/fonts.conf`）はカーネルから外し、`Userland/RootFS/etc/` の普通のファイルとしてイメージに配置するようにした（内容はバイト一致）。EtcFS が生成するのは `/etc/hosts`・`/etc/resolv.conf` だけ -- `TODO_OS_Refactor.md` §14。
 - [~] **ロケール**: `C.UTF-8` locale-archive は未着手（バイナリ資産）。**`/etc/localtime` は実装済み**（第3セッション、EtcFS に妥当な `Etc/UTC` TZif）。
 - [ ] **動的リンカ経路の実機確認**: `ELF_Loader.c` の PT_INTERP 処理は実装済み（§3.10）。`WITH_GLIBC=1`/`WITH_CHROME=1` で実 `ld-linux-x86-64.so.2` がイメージに入るようになった。共有ライブラリ検索・mmap(MAP_FIXED)・シンボル解決がユーザ空間で完結することのブート検証が次段（この環境の対象外）。

@@ -141,7 +141,7 @@ $S/lib64/ld-linux-x86-64.so.2 --library-path $S/usr/lib/x86_64-linux-gnu \
 - 既定 envp に追加（**2026-09-29 に移設済み**）:
   - `SHELL=/bin/sh`（xterm は `$SHELL` を先に見る。絶対パスが取れないと
     "No absolute path found for shell" で終了する）、`TERM=xterm` は POSIX
-    汎用なので**カーネル側の既定 envp**（`Kernel/Core/process/ProcessManager_Create.c`）に残置。
+    汎用なので**カーネル側の既定 envp**（`Kernel/Source/Core/process/ProcessManager_Create.c`）に残置。
   - `XFILESEARCHPATH`（Xt の app-defaults 探索先）はアプリケーション固有なので
     ユーザランドの役割プロファイル `Userland/API/Environment/x11-client.env`
     （`xsession_run()` が自動で読み込む）へ移した。

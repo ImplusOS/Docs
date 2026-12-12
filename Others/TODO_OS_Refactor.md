@@ -8,11 +8,11 @@
 > この確定内容に基づき着手フェーズ順（1章）で進める。
 
 > **現況追記 (2026-08-29):**
-> - P1〜P7 の成果はコードベースに反映済み（`Kernel/Compat/`, `Kernel/Drivers/`
->   のフラット化, `Kernel/Core/vfs/VFS.c` の名前非依存化, exFAT 読み取り専用
+> - P1〜P7 の成果はコードベースに反映済み（`Kernel/Source/Compat/`, `Kernel/Source/Drivers/`
+>   のフラット化, `Kernel/Source/Core/vfs/VFS.c` の名前非依存化, exFAT 読み取り専用
 >   ドライバ, `Library/Crypto` 等）。
 > - **P8 (CI/CD) は未反映**: `.github/workflows/*` と `.markdownlint.jsonc` は
->   本ツリーに存在しない。`Kernel/config/arch.mk` の `CI=1`→`-Werror` 昇格
+>   本ツリーに存在しない。`Kernel/Source/config/arch.mk` の `CI=1`→`-Werror` 昇格
 >   フックのみ実装済み。設計は `Docs/Architecture/CI_CD.md` 参照。
 > - **arm64**: ~~8章記載の `__trunctfdf2` 未解決リンクエラーは未修正のまま~~
 >   **2026-11-17 解消**。`make ARCH=arm64` 全体がビルドでき、QEMU virt（TCG,
@@ -28,7 +28,7 @@
 >   ルートFSは `vfs_media_kind_t`（光学優先、DISK は書込可能を優先）で選ぶ。
 >   `kernel_main.c all_fs_initialize()` は FS 名を一切知らない。
 > - **擬似FS**: devfs/tmpfs/procfs/etcfs/DRM のリストとマウント先を
->   新設 `Kernel/Core/vfs/VFS_Pseudo.c` のテーブルへ移動。`kernel_main.c` は
+>   新設 `Kernel/Source/Core/vfs/VFS_Pseudo.c` のテーブルへ移動。`kernel_main.c` は
 >   `vfs_mount_pseudo_filesystems()` を呼ぶだけ。（2026-12-05: etcfs は廃止、
 >   `/etc` は tmpfs のオーバーレイ。14章）
 > - **ネットワーク**: `network_stack_init()` の
@@ -40,7 +40,7 @@
 >   2026-12-05 にカーネルから Userland のサービスへ移した（14章）。
 > - **入力**: `PS2_Client.c` / `driver_manager_get_ps2_driver()` の
 >   `"PS2_Driver.ELF"` 名指しを撤廃し `DEVICE_TYPE_INPUT` の先頭ドライバに。
-> - **RTC**: `Kernel/Drivers/RTC/` → `Kernel/Platform/rtc/`（port-IO の
+> - **RTC**: `Kernel/Source/Drivers/RTC/` → `Kernel/Source/Platform/rtc/`（port-IO の
 >   プラットフォーム HAL でありドライバモジュールではない）。syscall/Compat の
 >   include から `Drivers/` が消えた。`PlatformBuiltinDrivers.c` が
 >   呼出可能な vtable 付きで DeviceRegistry 登録。（2026-12-05: `Platform/rtc`
@@ -95,21 +95,21 @@ Kernel/
 
 この「モジュール本体 → カーネル内プロキシ → VFSアダプタ」の3段構成は、モノリシック
 カーネルである ImplusOS にとって歴史的経緯以上の意味を持たない冗長な間接層になっている
-（`Kernel/Core/kernel_main.c:33-36` が `Drivers/Client/FileSystem/FAT32/FAT32_Main.h` と
+（`Kernel/Source/Core/kernel_main.c:33-36` が `Drivers/Client/FileSystem/FAT32/FAT32_Main.h` と
 `FAT32_VFS_Adapter.h` を両方 include しているのがその証跡）。`grep -rl VFS_Adapter` の
 結果は次の2ファイルのみ:
 
-- `Kernel/Drivers/Client/FileSystem/FAT32/FAT32_VFS_Adapter.c`
-- `Kernel/Drivers/Client/FileSystem/ISO9660/ISO9660_VFS_Adapter.c`
+- `Kernel/Source/Drivers/Client/FileSystem/FAT32/FAT32_VFS_Adapter.c`
+- `Kernel/Source/Drivers/Client/FileSystem/ISO9660/ISO9660_VFS_Adapter.c`
 
 ### 0.2 VFS が FileSystem 名/ID に依存している箇所
 
-`Kernel/Core/vfs/VFS.c`:
+`Kernel/Source/Core/vfs/VFS.c`:
 
 - `vfs_mount()`（19–28行目）: `strcmp(driver->fs_type, "iso9660") == 0` という
   ハードコードされた文字列比較で「未設定なら iso9660 をデフォルトFSにする」処理をしている。
 - `vfs_set_default_fs()`（30–38行目）: `fs_type` 文字列の一致でドライバを検索する。
-- `Kernel/Core/kernel_main.c:220-255`（`all_fs_initialize()`）でも
+- `Kernel/Source/Core/kernel_main.c:220-255`（`all_fs_initialize()`）でも
   `vfs_set_default_fs("iso9660")` を直接呼び出しており、起動時のブートメディア判定ロジックが
   VFS 層と FS 名文字列を介して密結合している。
 
@@ -118,27 +118,27 @@ Kernel/
 
 ### 0.3 exFAT は未実装
 
-`Kernel/Drivers/Server/FileSystem/exFAT/exFAT_Main.c` は **0 バイト**。
+`Kernel/Source/Drivers/Server/FileSystem/exFAT/exFAT_Main.c` は **0 バイト**。
 `exFAT_Main.h` も存在しない。一方で `Docs/Architecture/Driver_Module_Guide.md` と
 `Kernel_Architecture.md` は `exFAT_Driver.ELF` をあたかも実装済みであるかのように記載して
-おり（ドキュメントの正確性という要求にも直結する）、`Kernel/Drivers/Module/DriverDB.h` /
+おり（ドキュメントの正確性という要求にも直結する）、`Kernel/Source/Drivers/Module/DriverDB.h` /
 `DriverSelect.h` 等に exFAT 向けの型・登録が実在するかも実装時に要確認。
 
 参照実装として使えるのは:
-- `Kernel/Drivers/Server/FileSystem/FAT32/FAT32_Main.c`（2319行、フル実装）
-- `Kernel/Drivers/Server/FileSystem/ISO9660/`（読み取り専用の参考実装）
+- `Kernel/Source/Drivers/Server/FileSystem/FAT32/FAT32_Main.c`（2319行、フル実装）
+- `Kernel/Source/Drivers/Server/FileSystem/ISO9660/`（読み取り専用の参考実装）
 
 ### 0.4 x86_64 / arm64 の差分
 
 **[2026-08-24 P4完了時点の追記]** 本節は元々の調査時点（P0）の記述。P4実施時に
 再調査した結果、以下の訂正が必要と判明した: `GDT_Main.h`/`IDT_Main.h` は
-「ヘッダだけ存在して実体が無い」状態では **なかった**（`Kernel/Arch/arm64/cpu/Exception.c`
+「ヘッダだけ存在して実体が無い」状態では **なかった**（`Kernel/Source/Arch/arm64/cpu/Exception.c`
 が `init_gdt`/`init_idt`/`init_idt_per_cpu`/`register_interrupt_handler`/
 `gdt_set_kernel_rsp0` を全て実装済みで、`GenericTimer.c` からも実際に使われている）。
 以下の元の表・分析は「P4着手前の状態」の記録として残すが、**P4完了により
 タイマHAL選択・仮想化初期化の`#ifdef`分岐は解消済み**（8.1節参照）。
 
-`Kernel/Arch/x86_64/` と `Kernel/Arch/arm64/` を比較すると（P0時点）:
+`Kernel/Source/Arch/x86_64/` と `Kernel/Source/Arch/arm64/` を比較すると（P0時点）:
 
 | 要素 | x86_64 | arm64 | 備考 |
 |---|---|---|---|
@@ -148,7 +148,7 @@ Kernel/
 | 仮想化 | VMX（`virt/VMX_Main.c`, `VMX_EPT.c`, フルスクラッチ実装） | `arch_ops_t.virtualization_init` が明示的に `-1`（未対応）を返すスタブ | **P4で解消**: 両アーキとも `arch_ops_t.virtualization_init` 経由の呼び出しに統一済み（8.1節） |
 | SMP起動 | AP trampoline（`smp/SMP_Trampoline.asm`） | PSCI（`smp/PSCI.c`） | 抽象化済み（`SMP_Main.c` 経由） |
 
-`Kernel/Core/elf/ELF_Loader.c` の `#ifdef PLATFORM_ARM64`/`PLATFORM_X86_64` は
+`Kernel/Source/Core/elf/ELF_Loader.c` の `#ifdef PLATFORM_ARM64`/`PLATFORM_X86_64` は
 P4で監査済み（8.1節item5）: ELFマシンタイプ判定・命令キャッシュ同期命令・
 再配置タイプ処理という、ISAごとに本質的に異なる領域のみで使われており、
 `arch_ops_t` 越しに統一すべき「抽象化漏れ」ではなく正当なアーキ差と判断し、
@@ -156,7 +156,7 @@ P4で監査済み（8.1節item5）: ELFマシンタイプ判定・命令キャ�
 
 ### 0.5 サブシステムの現在の統合ポイント
 
-`kernel_main_after_stack_switch()`（`Kernel/Core/kernel_main.c:347-587`）を見ると、
+`kernel_main_after_stack_switch()`（`Kernel/Source/Core/kernel_main.c:347-587`）を見ると、
 ACPI・IOAPIC/LAPIC・Timer は **ページング/ヒープ初期化の直後、割込み有効化前** に
 初期化されており（399–439行目）、これはドライバモジュールローダ
 （`driver_module_manager_init()`, 441行目）より前。つまり ACPI/Timer/LAPIC/IOAPIC は
@@ -175,7 +175,7 @@ ARP/DHCP/Ethernet/ICMP/TCP/UDP/IPv4 は「真にロード可能なプロトコ�
 
 ### 0.6 Linux 互換層の現状
 
-`Kernel/Core/syscall/Syscall_LinuxCompat.c` が Linux ABI 互換（88 syscall、ELF の
+`Kernel/Source/Core/syscall/Syscall_LinuxCompat.c` が Linux ABI 互換（88 syscall、ELF の
 `EI_OSABI==ELFOSABI_LINUX` 判定は `ELF_Loader.c`、ディスパッチ分岐は
 `Syscall_Dispatch.c` の `syscall_dispatch()` 内 `if (abi == PROCESS_ABI_LINUX)`）を
 担っている。既存の `Docs/Others/TODO_Chromium_LinuxABI.md` に詳細な現状分析があるので、
@@ -226,7 +226,7 @@ Linux 固有コードを、将来他OS互換層を追加できる形の独立サ
 | P1 | ドライバモデル刷新（Client/Server区分廃止、5.1節の提案どおり） | 中〜高 | P0-c | ✅完了（5.3節は未着手、5章参照） |
 | P2 | VFS 刷新（名前非依存化）+ VFS_Adapter 廃止 + exFAT 実装 | 中 | P1 | ✅完了（exFATは読み取り専用） |
 | P3 | Kernel 堅牢性・安全性強化 | 中（横断的） | なし（並行可） | ✅完了 |
-| P4 | x86_64/arm64 機能差解消 | 中〜高 | P1（一部） | ✅完了（arm64は既存の別課題によりビルド未完了、8章参照） |
+| P4 | x86_64/arm64 機能差解消 | 中〜高 | P1（一部） | ✅完了（arm64起動対応は8.4節参照） |
 | P5 | プラットフォーム/ネットワークサブシステムのドライバ化（案A採択、個別ELF分割） | 高 | P1, P4 | ✅完了（9.2はハイブリッド方式、9章参照） |
 | P6 | Linux 互換層の独立サブシステム化（本リファクタに含める） | 中 | P1 | ✅完了 |
 | P7 | ドキュメント刷新 | 低〜中（横断的） | 各フェーズ完了後に追随 | ✅完了 |
@@ -247,10 +247,8 @@ Linux 固有コードを、将来他OS互換層を追加できる形の独立サ
       キャッシュしつつ導入する」という第三の方式を採用。理由はワークフロー
       ファイル自体のコメントと `Docs/Architecture/CI_CD.md` 2章に記載
 - [x] `.github/workflows/build.yml`: `matrix.arch: [x86_64, arm64]`。
-      arm64は既知の既存バグ（P4進捗注記の `__trunctfdf2` リンク未解決）を
-      理由に `continue-on-error: true` とし、x86_64側の合否がリグレッション
-      検知として機能することを優先
-- [x] `-Werror` 昇格用の `CI=1` を `Kernel/config/arch.mk` に追加したが、
+      arm64の旧来の `__trunctfdf2` リンク問題は8.4節のlibgcc対応で解消済み。
+- [x] `-Werror` 昇格用の `CI=1` を `Kernel/Source/config/arch.mk` に追加したが、
       既存の（本リファクタリング前から存在する）警告が複数残っているため
       `build.yml` では**あえて有効化していない**（即座にCIが赤くなる
       state-shipping問題を避けるため）。理由と有効化手順は
@@ -303,7 +301,7 @@ gcc-x86-64-elf` のような Ubuntu 固有パッケージ（Debian/Ubuntu 限定
 1. `git mv RecoveryEnviroment RecoveryEnvironment`
 2. `Makefile` 内の `RECOVERY_DIR := RecoveryEnviroment` を含む4箇所を
    `RecoveryEnvironment` に置換
-3. `RecoveryEnvironment/Makefile` の `rm -rf ../Build/$(ARCH)/RecoveryEnviroment` を
+3. `RecoveryEnvironment/Source/Makefile` の `rm -rf ../Build/$(ARCH)/RecoveryEnviroment` を
    `RecoveryEnvironment` に修正
 4. `Build/` 配下の成果物パス（`$(BUILD_DIR)/RecoveryEnviroment/...`）は変数から
    自動的に追随するので個別修正は不要
@@ -321,8 +319,8 @@ gcc-x86-64-elf` のような Ubuntu 固有パッケージ（Debian/Ubuntu 限定
 ビルドは成立する）。したがって本フェーズでは**ソースツリー側のみ**を統合し、
 ブートイメージ上のパスは現状維持とする。
 - **ソースツリー側**（`Kernel/Driver/DriverDB.txt`, `Kernel/Driver/Firmware/`）は
-  `Kernel/Drivers/` 配下に統合する（例: `Kernel/Drivers/Manifest/DriverDB.txt`,
-  `Kernel/Drivers/Firmware/AIC8800/`）。これは純粋にソース整理でありビルド成果物の
+  `Kernel/Source/Drivers/` 配下に統合する（例: `Kernel/Source/Drivers/Manifest/DriverDB.txt`,
+  `Kernel/Source/Drivers/Firmware/AIC8800/`）。これは純粋にソース整理でありビルド成果物の
   ESP 上パスとは独立に変更できる。
 - **ブートイメージ上のパス**（`Kernel/Driver/`, `Kernel/Driver/OnDemand/`,
   `Kernel/Driver/Firmware/`）は当面現状維持する。理由: これは実行時のファイル配置規約
@@ -332,20 +330,20 @@ gcc-x86-64-elf` のような Ubuntu 固有パッケージ（Debian/Ubuntu 限定
   スコープ外とする（ユーザーが望む場合はフェーズを追加）。
 
 **進捗: 完了 (2026-08-24)**
-- [x] `Kernel/Driver/DriverDB.txt` → `Kernel/Drivers/Manifest/DriverDB.txt`
-- [x] `Kernel/Driver/Firmware/` → `Kernel/Drivers/Firmware/`
+- [x] `Kernel/Driver/DriverDB.txt` → `Kernel/Source/Drivers/Manifest/DriverDB.txt`
+- [x] `Kernel/Driver/Firmware/` → `Kernel/Source/Drivers/Firmware/`
 - [x] `Makefile` の `DRIVER_DB_SRC`/`FIRMWARE_SRC_DIR` 参照元パスのみ更新
       （ブートイメージ上の `Kernel/Driver/...` 文字列は計画どおり不変更）
 - [x] `make ARCH=x86_64 driver_stage` で単体ビルド確認
 
 ### 4.1 作業手順
 
-1. `git mv Kernel/Driver/DriverDB.txt Kernel/Drivers/Manifest/DriverDB.txt`
-2. `git mv Kernel/Driver/Firmware Kernel/Drivers/Firmware`
+1. `git mv Kernel/Driver/DriverDB.txt Kernel/Source/Drivers/Manifest/DriverDB.txt`
+2. `git mv Kernel/Driver/Firmware Kernel/Source/Drivers/Firmware`
 3. `Makefile` 内 `DRIVER_DB_SRC := Kernel/Driver/DriverDB.txt` と
    `FIRMWARE_SRC_DIR := Kernel/Driver/Firmware` の参照元パスのみ更新
    （コピー先=ブートイメージ上のパス文字列 `$(1)/Kernel/Driver/...` は変更しない）
-4. `Kernel/Drivers/Module/DriverDB.c` 冒頭コメントに新しいソースパスを反映
+4. `Kernel/Source/Drivers/Module/DriverDB.c` 冒頭コメントに新しいソースパスを反映
 5. 空になった `Kernel/Driver/` ディレクトリを削除
 6. `Docs/Architecture/*.md` のパス記載を更新（フェーズ7と重複するが、この時点で
    最低限のパス修正はしておく）
@@ -356,13 +354,13 @@ gcc-x86-64-elf` のような Ubuntu 固有パッケージ（Debian/Ubuntu 限定
 
 **進捗: 5.1/5.2 完了 (2026-08-24)、5.3 未着手**
 - [x] 5.1 節の仕分けどおり `Client/`/`Server/` を解体。実ドライバは
-      `Kernel/Drivers/<Category>/<Driver>/` にフラット化、バス/入力ゲートウェイ
-      （PCI/USB/NIC/Display/PS2/Evdev）は `Kernel/Drivers/Module/` へ統合。
-      `DRM_Client`/`KVM_Client` は syscall実装寄りと判断し `Kernel/Core/drm/`・
-      `Kernel/Core/kvm/` へ、`UnixSocket` は `Kernel/IPC/` へ移動（5.1節の想定どおり）
-- [x] `Kernel/Drivers/Client/`・`Kernel/Drivers/Server/` は完全に消滅
+      `Kernel/Source/Drivers/<Category>/<Driver>/` にフラット化、バス/入力ゲートウェイ
+      （PCI/USB/NIC/Display/PS2/Evdev）は `Kernel/Source/Drivers/Module/` へ統合。
+      `DRM_Client`/`KVM_Client` は syscall実装寄りと判断し `Kernel/Source/Core/drm/`・
+      `Kernel/Source/Core/kvm/` へ、`UnixSocket` は `Kernel/Source/IPC/` へ移動（5.1節の想定どおり）
+- [x] `Kernel/Source/Drivers/Client/`・`Kernel/Source/Drivers/Server/` は完全に消滅
       （FileSystem 分は P2 と合わせて完了、6.2節参照）
-- [x] `Kernel/Drivers/Makefile`（`DRIVER_RESIDENT_DIRS`）・トップレベル `Makefile`
+- [x] `Kernel/Source/Drivers/Makefile`（`DRIVER_RESIDENT_DIRS`）・トップレベル `Makefile`
       （`DRIVER_MAKEFILES`）・各ドライバの `module.mk` 相対パスを深さ変更に追随して修正
 - [x] `make ARCH=x86_64 all` フルビルドで `EXIT:0` を確認（唯一の `error:` は
       NetSurf 側 `nsfb` ネイティブリンクの既知の想定内失敗で無関係）
@@ -375,10 +373,10 @@ gcc-x86-64-elf` のような Ubuntu 固有パッケージ（Debian/Ubuntu 限定
 
 - **案A（採択）**: ディレクトリの `Client/` と `Server/` という名前区分を廃止し、
   実体に即した名前に置き換える。実ドライバ実装は
-  `Kernel/Drivers/<Category>/<DriverName>/` に一本化。カーネルに静的リンクされる
+  `Kernel/Source/Drivers/<Category>/<DriverName>/` に一本化。カーネルに静的リンクされる
   「バス層・ゲートウェイ層」（PCI_Client.c, USB_Client.c, NIC.c, Display_Main.c 等、
   複数のドライバモジュールを横断してディスパッチする真に必要なコード）は
-  `Kernel/Drivers/Module/` 配下（既存の DriverManager 等と同居）に統合し、
+  `Kernel/Source/Drivers/Module/` 配下（既存の DriverManager 等と同居）に統合し、
   「1ドライバにつき1プロキシファイルを手書きする」パターン（FAT32_Client.c,
   ISO9660 相当）は Linux の `register_filesystem()` 型の汎用登録機構で代替して
   **ファイル自体を削除**する（詳細はフェーズ2）。
@@ -389,18 +387,18 @@ gcc-x86-64-elf` のような Ubuntu 固有パッケージ（Debian/Ubuntu 限定
 
 ### 5.1 現状分類の仕分け
 
-`Kernel/Drivers/Client/` 配下9カテゴリを実態で仕分けると:
+`Kernel/Source/Drivers/Client/` 配下9カテゴリを実態で仕分けると:
 
 | ディレクトリ | 実態 | P1での扱い |
 |---|---|---|
 | `FileSystem/FAT32`, `FileSystem/ISO9660` | 1駆動につき1プロキシ+1VFSアダプタ | **廃止**。フェーズ2で汎用FS登録機構に置換 |
-| `PCI/PCI_Client.c` | PCIバス列挙のカーネル側ゲートウェイ、`BusRegistry` の直接の呼び出し元 | `Kernel/Drivers/Bus/PCI/` に統合し実装を残す（名前だけ変更） |
-| `USB/USB_Client.c` | USBバス列挙のカーネル側ゲートウェイ | `Kernel/Drivers/Bus/USB/` に統合（2026-12-05: `Drivers/Module/USB_Client.c` と `USB_Driver_API.h` は削除。USB マスストレージは `USB_Driver.ELF` が BlockManager に登録する経路だけになった -- 14章） |
-| `NIC/NIC.c` | 複数NICドライバの汎用ディスパッチ層 | `Kernel/Drivers/Module/NicManager.c` と機能重複がないか確認の上、`Module/` に統合するか独立の `Kernel/Drivers/Net/` に置く |
-| `Display/Display_Main.c` | ディスプレイドライバ選択・共通処理 | `Kernel/Drivers/Module/DisplayManager.c` との統合を検討 |
-| `PS2/PS2_Client.c`, `Evdev/Evdev_Client.c` | 入力デバイスのカーネル側ゲートウェイ | `Kernel/Drivers/Input/` に統合 |
-| `DRM/DRM_Client.c`, `KVM/KVM_Client.c` | syscall向けDRM/KVM風インターフェースの実装 | 用途は「ドライバのクライアント」ではなく「syscall実装」に近いので `Kernel/Core/syscall/` 側との境界を再検討 |
-| `UnixSocket/UnixSocket.c` | AF_UNIX ソケット実装 | ドライバではないので `Kernel/Core/` 系（IPC or Network）へ移動を検討 |
+| `PCI/PCI_Client.c` | PCIバス列挙のカーネル側ゲートウェイ、`BusRegistry` の直接の呼び出し元 | `Kernel/Source/Drivers/Bus/PCI/` に統合し実装を残す（名前だけ変更） |
+| `USB/USB_Client.c` | USBバス列挙のカーネル側ゲートウェイ | `Kernel/Source/Drivers/Bus/USB/` に統合（2026-12-05: `Drivers/Module/USB_Client.c` と `USB_Driver_API.h` は削除。USB マスストレージは `USB_Driver.ELF` が BlockManager に登録する経路だけになった -- 14章） |
+| `NIC/NIC.c` | 複数NICドライバの汎用ディスパッチ層 | `Kernel/Source/Drivers/Module/NicManager.c` と機能重複がないか確認の上、`Module/` に統合するか独立の `Kernel/Source/Drivers/Net/` に置く |
+| `Display/Display_Main.c` | ディスプレイドライバ選択・共通処理 | `Kernel/Source/Drivers/Module/DisplayManager.c` との統合を検討 |
+| `PS2/PS2_Client.c`, `Evdev/Evdev_Client.c` | 入力デバイスのカーネル側ゲートウェイ | `Kernel/Source/Drivers/Input/` に統合 |
+| `DRM/DRM_Client.c`, `KVM/KVM_Client.c` | syscall向けDRM/KVM風インターフェースの実装 | 用途は「ドライバのクライアント」ではなく「syscall実装」に近いので `Kernel/Source/Core/syscall/` 側との境界を再検討 |
+| `UnixSocket/UnixSocket.c` | AF_UNIX ソケット実装 | ドライバではないので `Kernel/Source/Core/` 系（IPC or Network）へ移動を検討 |
 
 このように、`Client/` は実際には「汎用バスゲートウェイ」「per-FSプロキシ」
 「syscall実装寄りのコード」という異なる性質のものが1つのフォルダ名の下に
@@ -409,16 +407,16 @@ gcc-x86-64-elf` のような Ubuntu 固有パッケージ（Debian/Ubuntu 限定
 
 ### 5.2 実ドライバ本体（現 `Server/`）の再配置
 
-`Kernel/Drivers/Server/<Category>/<Driver>/` → `Kernel/Drivers/<Category>/<Driver>/`
+`Kernel/Source/Drivers/Server/<Category>/<Driver>/` → `Kernel/Source/Drivers/<Category>/<Driver>/`
 にフラット化する。例:
 
 ```
-Kernel/Drivers/Server/USB/XHCI/     → Kernel/Drivers/USB/XHCI/
-Kernel/Drivers/Server/Block/AHCI/   → Kernel/Drivers/Block/AHCI/
-Kernel/Drivers/Server/FileSystem/FAT32/ → Kernel/Drivers/FileSystem/FAT32/
+Kernel/Source/Drivers/Server/USB/XHCI/     → Kernel/Source/Drivers/USB/XHCI/
+Kernel/Source/Drivers/Server/Block/AHCI/   → Kernel/Source/Drivers/Block/AHCI/
+Kernel/Source/Drivers/Server/FileSystem/FAT32/ → Kernel/Source/Drivers/FileSystem/FAT32/
 ```
 
-`Kernel/Drivers/Module/` （DriverManager 等の基盤）と `Kernel/Drivers/Bus/`
+`Kernel/Source/Drivers/Module/` （DriverManager 等の基盤）と `Kernel/Source/Drivers/Bus/`
 （PCI/USBバス列挙、5.1で移設）はカテゴリ扱いせず区別する。
 
 この移動は git 上は大量の `git mv` + Makefile/include パスの一括置換になるため、
@@ -429,7 +427,7 @@ Kernel/Drivers/Server/FileSystem/FAT32/ → Kernel/Drivers/FileSystem/FAT32/
 ### 5.3 バス/デバイスモデルの Linux 参考改善
 
 現行の `driver_module_descriptor_t.bus_matches[]` + `probe()`/`remove()`
-（`Kernel/include/interfaces/driver_api.h:611-652`、API 2.2 で追加）は、
+（`Kernel/Source/include/interfaces/driver_api.h:611-652`、API 2.2 で追加）は、
 Linux の `struct device_driver` の `probe`/`remove` と `MODULE_DEVICE_TABLE`
 に相当する良い設計だが、ドキュメントコメントにある通り **新しいドライバ
 （AIC8800等）だけが使っており、VirtIONet/I219V 等の既存ドライバは未だに
@@ -441,11 +439,11 @@ Linux の `struct device_driver` の `probe`/`remove` と `MODULE_DEVICE_TABLE`
    AC97, HDA, VirtIOSound, VirtIO Display, EHCI/OHCI/UHCI/XHCI, HID,
    MassStorage）を `bus_matches[]` + `probe()` 方式に移行し、
    「起動時に自分でPCI列挙する」コードを削除する
-2. `BusRegistry`（`Kernel/Drivers/Module/BusRegistry.c`）に、Linux の
+2. `BusRegistry`（`Kernel/Source/Drivers/Module/BusRegistry.c`）に、Linux の
    `sysfs` の `driver`/`device` リンクに相当する「どのデバイスにどのドライバが
    バインドされているか」を問い合わせるAPI（`bus_registry_get_binding()`等）を追加し、
    `OSDebug` アプリや `/proc` 経由でユーザランドから可視化できるようにする
-   （`Kernel/Core/vfs/ProcFS.c` に `/proc/bus/devices` 相当を追加）
+   （`Kernel/Source/Core/vfs/ProcFS.c` に `/proc/bus/devices` 相当を追加）
 3. ホットプラグ（`driver_manager_hotplug_poll()`）と `probe()`/`remove()` の
    結線を統一する（現状ホットプラグ経路と起動時経路でロジックが分かれていないか要確認）
 
@@ -462,22 +460,22 @@ Linux の `struct device_driver` の `probe`/`remove` と `MODULE_DEVICE_TABLE`
       起動時挙動は不変のまま維持）。`vfs_find_file`/`creat`/`mkdir`/`opendir`/
       `unlink` に丸ごとコピペされていたプレフィックス一致ロジックは
       `vfs_resolve_candidates()` に共通化
-- [x] 6.2: `Kernel/Drivers/Client/FileSystem/{FAT32,ISO9660}/` の
-      Client+VFS_Adapter 各2ファイルを、`Kernel/Drivers/Module/
+- [x] 6.2: `Kernel/Source/Drivers/Client/FileSystem/{FAT32,ISO9660}/` の
+      Client+VFS_Adapter 各2ファイルを、`Kernel/Source/Drivers/Module/
       {FAT32,ISO9660}_VFS_Bridge.c/.h` の1ファイルに統合・削除。
       **設計上の補足**: 本節が理想として描いた「per-FSアダプタ関数が完全に0になる
       汎用キャストのみの構成」までは踏み込んでいない
       （`FAT32_FILE`/`ISO9660_FILE`/`exFAT_FILE` が各ドライバ固有のハンドル型で
       あり続けているため、`vfs_file_t.driver_data` への変換コード自体は
       FSごとに必要）。ただし要求の核心である「`VFS_Adapter` ファイルの削除」と
-      「3段構成→2段構成への圧縮」は達成しており、`Kernel/Drivers/Client/`・
-      `Kernel/Drivers/Server/` は本節の変更をもってディレクトリごと消滅した
+      「3段構成→2段構成への圧縮」は達成しており、`Kernel/Source/Drivers/Client/`・
+      `Kernel/Source/Drivers/Server/` は本節の変更をもってディレクトリごと消滅した
 - [x] 6.2 追補 (2026-08-29): FSごとの `*_VFS_Bridge.c/.h`（FAT32/ISO9660/exFAT
       の計6ファイル）と各FS固有の vtable 型（`fat32_driver_t`/`iso9660_driver_t`/
       `exfat_driver_t`）を廃止。各FSドライバモジュールは共通の
-      `fs_module_ops_t`（`Kernel/include/kernel/interfaces/fs_module_ops.h`）
+      `fs_module_ops_t`（`Kernel/Source/include/kernel/interfaces/fs_module_ops.h`）
       1種類だけを `driver_module_descriptor_t.driver_api` としてエクスポートし、
-      カーネル側の変換は単一の `Kernel/Drivers/Module/FS_VFS_Bridge.c` に集約。
+      カーネル側の変換は単一の `Kernel/Source/Drivers/Module/FS_VFS_Bridge.c` に集約。
       ファイルハンドルは不透明 `void *` + `handle_size` とし、per-open ハンドルの
       malloc/free と書き込み後の `vfs_file_t.size` 更新をブリッジが担う（§6.2 が
       「踏み込んでいない」とした汎用化を達成）。`readdir` の `vfs_dirent_t` 変換・
@@ -487,8 +485,8 @@ Linux の `struct device_driver` の `probe`/`remove` と `MODULE_DEVICE_TABLE`
       `vfs_dirent_t`/`vfs_media_kind_t` はモジュールから安全に見えるよう
       `kernel/interfaces/vfs_dirent.h` に分離。FS追加は `g_fs_bridges[]` に1行 +
       `fs_bridge_id_t` に1定数のみで、新規ブリッジファイル不要
-- [x] 6.3: exFAT 読み取り専用ドライバを実装（`Kernel/Drivers/FileSystem/exFAT/
-      exFAT_Main.c/.h` + `Kernel/Drivers/Module/exFAT_VFS_Bridge.c/.h`）。
+- [x] 6.3: exFAT 読み取り専用ドライバを実装（`Kernel/Source/Drivers/FileSystem/exFAT/
+      exFAT_Main.c/.h` + `Kernel/Source/Drivers/Module/exFAT_VFS_Bridge.c/.h`）。
       Boot Sector 検証、MBR/GPT パーティション検出、FATチェーン走査、
       `NoFatChain` 最適化（ストリームエクステンションの
       `GeneralSecondaryFlags` bit1）に対応した O(1) 直接クラスタ算出、
@@ -510,9 +508,9 @@ Linux の `struct device_driver` の `probe`/`remove` と `MODULE_DEVICE_TABLE`
 
 ### 6.1 VFS の FS名/ID 非依存化
 
-`Kernel/Core/vfs/VFS.c` の変更方針:
+`Kernel/Source/Core/vfs/VFS.c` の変更方針:
 
-1. `vfs_driver_t`（`Kernel/include/kernel/interfaces/vfs_types.h`）に
+1. `vfs_driver_t`（`Kernel/Source/include/kernel/interfaces/vfs_types.h`）に
    `fs_type` 文字列の代わりに、あるいは追加で次のような **属性ベースの選定情報**
    を持たせる:
    ```c
@@ -534,7 +532,7 @@ Linux の `struct device_driver` の `probe`/`remove` と `MODULE_DEVICE_TABLE`
    （文字列比較を無くすだけでなく、「iso9660という個別実装を知っている」という
    VFS側の知識そのものを消す）。
 3. `vfs_set_default_fs(const char *fs_type)` は、呼び出し元
-   （`Kernel/Core/kernel_main.c` の `all_fs_initialize()`）がブートドライブ種別
+   （`Kernel/Source/Core/kernel_main.c` の `all_fs_initialize()`）がブートドライブ種別
    （`BOOT_DRIVE_TYPE_*`、`kernel_boot_drive_type_name()` 参照）を既に知っているので、
    文字列名ではなく `vfs_media_kind_t` を渡す `vfs_set_default_fs_by_kind()` に
    置き換える。既存の文字列版は POSIX 互換 `mount(2)` 等、外部から名前で指定する
@@ -553,7 +551,7 @@ Linux の `struct device_driver` の `probe`/`remove` と `MODULE_DEVICE_TABLE`
 ```
 FAT32_Main.c（ドライバ本体、driver_module_init() をエクスポート）
    ↓ driver_manager_find(DEVICE_TYPE_FILESYSTEM, name) で取得した vtable
-汎用アダプタ（Kernel/Core/vfs/VFS.c 内の1関数、全FSドライバ共通）
+汎用アダプタ（Kernel/Source/Core/vfs/VFS.c 内の1関数、全FSドライバ共通）
 ```
 
 具体的には、各 FS ドライバが直接 `vfs_driver_t` 互換の関数シグネチャ
@@ -564,9 +562,9 @@ FAT32_Main.c（ドライバ本体、driver_module_init() をエクスポート�
 そのまま `vfs_driver_t` としてキャストして使う（型さえ合わせれば
 per-FS のアダプタ関数は不要になる）。これにより:
 
-- `Kernel/Drivers/Client/FileSystem/FAT32/FAT32_VFS_Adapter.c`
-- `Kernel/Drivers/Client/FileSystem/FAT32/FAT32_Client.c`
-- `Kernel/Drivers/Client/FileSystem/ISO9660/ISO9660_VFS_Adapter.c`
+- `Kernel/Source/Drivers/Client/FileSystem/FAT32/FAT32_VFS_Adapter.c`
+- `Kernel/Source/Drivers/Client/FileSystem/FAT32/FAT32_Client.c`
+- `Kernel/Source/Drivers/Client/FileSystem/ISO9660/ISO9660_VFS_Adapter.c`
 - （ISO9660の Client 相当ファイル、要確認）
 
 が丸ごと削除できる。新規に exFAT を実装する際も、この汎用アダプタ経由になるため
@@ -575,10 +573,10 @@ per-FS のアダプタ関数は不要になる）。これにより:
 
 ### 6.3 exFAT ドライバの実装
 
-参照実装: `Kernel/Drivers/Server/FileSystem/FAT32/FAT32_Main.c`（クラスタチェーン走査、
+参照実装: `Kernel/Source/Drivers/Server/FileSystem/FAT32/FAT32_Main.c`（クラスタチェーン走査、
 FAT テーブル管理、BPB パース、ディレクトリエントリ操作の実装パターン）。
 
-1. `Kernel/Drivers/FileSystem/exFAT/exFAT_Main.h` — Boot Sector（exFAT は FAT32 と
+1. `Kernel/Source/Drivers/FileSystem/exFAT/exFAT_Main.h` — Boot Sector（exFAT は FAT32 と
    BPB レイアウトが異なる。`JumpBoot`, `FileSystemName="EXFAT   "`,
    `MustBeZero[53]`, `PartitionOffset`, `VolumeLength`, `FatOffset`, `FatLength`,
    `ClusterHeapOffset`, `ClusterCount`, `FirstClusterOfRootDirectory`,
@@ -599,7 +597,7 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
    - `find_file`/`read_file`/`write_file`/`read_at`/`write_at`/`truncate`/
      `get_file_size`/`creat`/`mkdir`/`opendir`/`readdir`/`closedir`/`close_file`/
      `unlink` を `vfs_driver_t` 互換シグネチャで実装（6.2の汎用アダプタに直結）
-3. `Kernel/Drivers/FileSystem/exFAT/Makefile` — 他のドライバ同様
+3. `Kernel/Source/Drivers/FileSystem/exFAT/Makefile` — 他のドライバ同様
    `include ../../../module.mk` のみでよいはず（`Docs/Architecture/Driver_Module_Guide.md`
    6.3節のテンプレート参照）
 4. 段階的スコープ: まず読み取り専用（`find_file`/`read_file`/`read_at`/
@@ -624,7 +622,7 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
       短絡評価込みで）漏れなく先行しており、境界チェック漏れは
       **発見されなかった**。唯一の実例（`vfs_mount()` のサイレントドロップ）は
       P2作業時に既に修正済み。**方法論の限定を明記**: 全約50個の
-      固定長配列（`Kernel/Drivers/Module/*`, `Network/*` の内部free-slot
+      固定長配列（`Kernel/Source/Drivers/Module/*`, `Network/*` の内部free-slot
       走査ループ等）を1つずつ手動監査したわけではない
       （`for (i=0;i<N;i++)` によるフリースロット探索は配列サイズで
       構造的に安全なため優先度を下げた）。今後のPRでも同様の観点
@@ -632,8 +630,8 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
 - [x] 項目2: 重複コードの一本化。P2で `vfs_resolve_candidates()` として
       実施済み（6.1節参照）
 - [x] 項目3: `-fstack-protector-strong` をカーネルの `KERNEL_CFLAGS`
-      （`Kernel/config/arch.mk`）に有効化。`__stack_chk_guard`/
-      `__stack_chk_fail` を新設 `Kernel/Core/hardening/StackProtector.c`
+      （`Kernel/Source/config/arch.mk`）に有効化。`__stack_chk_guard`/
+      `__stack_chk_fail` を新設 `Kernel/Source/Core/hardening/StackProtector.c`
       に実装（`kernel_panic()` を呼ぶ）。ガードは起動時に
       RDTSC（x86_64）/`CNTVCT_EL0`（arm64）を使い2段階で再シード
       （`kernel_main.c` 冒頭 + timerフェーズ完了後）。既存の `-fPIE`
@@ -675,16 +673,16 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
    `vfs_find_file`/`vfs_creat`/`vfs_mkdir`/`vfs_opendir`/`vfs_unlink` に
    ほぼ同一の「最長一致プレフィックス検索」ロジックが5回コピペされている
    （6.1で言及）。共通ヘルパー `vfs_resolve_driver_for_path(path)` に切り出す。
-3. **コンパイラの安全機構有効化の監査**: `Kernel/config/arch.mk` の現行フラグ
+3. **コンパイラの安全機構有効化の監査**: `Kernel/Source/config/arch.mk` の現行フラグ
    （`-Wall -Wextra -Wtype-limits -Wconversion -Wsign-conversion -Wshadow`）に加え、
    `-fstack-protector-strong`（freestanding + `-nostdlib` 環境で
    `__stack_chk_fail` を自前実装する必要あり）、`-D_FORTIFY_SOURCE` 相当の
    自前 libc 側チェック、`-Wformat=2` の追加を検討する。
-4. **usercopy の一貫性確認**: `Kernel/Core/usercopy/` がユーザ空間ポインタ検証を
+4. **usercopy の一貫性確認**: `Kernel/Source/Core/usercopy/` がユーザ空間ポインタ検証を
    一元化している想定だが、syscall 実装（`Syscall_Dispatch.c`,
    `Syscall_LinuxCompat.c`）の全箇所がこの経路を通っているか監査する
    （ユーザポインタを直接 `memcpy` している箇所が抜け穴になりやすい）。
-5. **エラーモデルの一貫性**: `Kernel/include/kernel/status.h` の `os_status_t`
+5. **エラーモデルの一貫性**: `Kernel/Source/include/kernel/status.h` の `os_status_t`
    を返さない古いスタイルの `bool` 戻り値関数（VFS層はほぼ全て `bool`）が
    混在している。エラー原因が呼び出し元に伝わらない設計になっているため、
    `os_status_t` への統一を行う。**ユーザー確定事項**: 別タスクに切り出さず、
@@ -703,7 +701,7 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
 
 **進捗: 完了 (2026-08-24)**
 - [x] 8.1 item1: `arch_ops_t` に `get_timer_hal()` を追加
-      （`Kernel/include/interfaces/arch_ops.h`）。x86_64は`&lapic_timer_hal`、
+      （`Kernel/Source/include/interfaces/arch_ops.h`）。x86_64は`&lapic_timer_hal`、
       arm64は`&generic_timer_hal`を返す実装を各 `arch_ops.c` に追加し、
       `kernel_main.c` の `#ifdef PLATFORM_X86_64 timer = &lapic_timer_hal;
       #elif ...` を `ops->get_timer_hal()` 呼び出しに置換
@@ -718,12 +716,12 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
       （恒真式の死んだ分岐）を削除。`timer_switch_lapic()` 自体が
       `g_timer_hal->switch_to_local` のNULLチェックで安全にno-opする
       設計だったため、ガード自体が不要だった
-- [x] 8.1 item5: `Kernel/Core/elf/ELF_Loader.c` の `#ifdef` 4箇所を監査
+- [x] 8.1 item5: `Kernel/Source/Core/elf/ELF_Loader.c` の `#ifdef` 4箇所を監査
       （ELFマシンタイプ判定・命令キャッシュ同期・再配置タイプ処理・
       追加ページマッピング）。いずれもISAごとに本質的に異なる領域
       （0.4節参照）で、`arch_ops_t` 越しの統一は不要と判断し変更なし
 - [x] 8.2: `GDT_Main.h`/`IDT_Main.h`（arm64）は実際には
-      `Kernel/Arch/arm64/cpu/Exception.c` が全関数を実装しており
+      `Kernel/Source/Arch/arm64/cpu/Exception.c` が全関数を実装しており
       `GenericTimer.c`/`Exception.c` から実使用されていることを確認
       （0.4節のP0時点調査の誤りを訂正）。削除・ガード追加とも不要
 - [x] 8.3: ドライバのアーキ依存性を棚卸し。ビルドシステムはARCH別の
@@ -734,21 +732,13 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
       「アーキ専用ドライバの存在」自体は是正対象としていない
 - [x] `make ARCH=x86_64 all` → `image_livecd` → QEMU (OVMF/q35) 実機起動で
       P3+P4合算の回帰確認（後述）
-- [x] `make ARCH=arm64 kernel` でのビルド確認も試行。**既存の無関係な
-      未解決課題を発見**: `libc/I_libc/src/stdio.c` の `vsnprintf` が
-      `long double` 経由で `__trunctfdf2`（`long double`→`double`変換の
-      libgcc組込みシンボル）を要求するが、`-nostdlib` freestanding
-      リンクにこのシンボルを供給する場所が無く `aarch64-elf-ld` が
-      undefined reference で失敗する。P3/P4で新設・変更した
-      `arch_ops.o`/`StackProtector.o` 等は正常にコンパイル・リンク
-      対象に含まれており原因ではない（エラーは `stdio.o` 単体に限定）。
-      本リファクタリングのP3/P4スコープ外の既存バグのため本パスでは
-      未修正。arm64 の実機/QEMUブート確認は今回未実施（x86_64のみ
-      実施）である点も明記しておく
+- [x] `make ARCH=arm64 kernel` は試行し、当時の `__trunctfdf2` リンク問題を
+      確認した。後続の8.4節で`hal_cpu_get_id`/`__clear_cache`とユーザーランド
+      のlibgccリンク、カーネルの`-mgeneral-regs-only`対応を追加し解消済み。
 
 ### 8.1 `kernel_main.c` の `#ifdef` 削減
 
-`arch_ops_t`（`Kernel/include/interfaces/arch_ops.h`）を拡張し、
+`arch_ops_t`（`Kernel/Source/include/interfaces/arch_ops.h`）を拡張し、
 `kernel_main_after_stack_switch()` 内の分岐を全て vtable 経由に統一する:
 
 1. **タイマHAL選択**（`kernel_main.c:341-345,403-408`）:
@@ -764,13 +754,13 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
    （arm64側は現状 `NULL` のはず、要確認）。`#ifdef` を外し、
    `if (ops && ops->virtualization_init)` の NULL チェックだけで
    両アーキ共通コードにする。arm64 側は
-   `Kernel/Arch/arm64/arch_ops.c` で `virtualization_init` に
+   `Kernel/Source/Arch/arm64/arch_ops.c` で `virtualization_init` に
    「no-op で成功を返す」スタブを明示的に設定する（暗黙のNULLに頼らない）。
 4. **`timer_switch_lapic()` の呼び出しガード**（436行目）:
    `#if defined(PLATFORM_X86_64) || defined(PLATFORM_ARM64)` は
    ビルド対象アーキが必ずどちらかである以上恒真式であり、意味のない
    死んだ条件分岐。削除する。
-5. `Kernel/Core/elf/ELF_Loader.c` 内の同種の `#ifdef` も同じ方針で
+5. `Kernel/Source/Core/elf/ELF_Loader.c` 内の同種の `#ifdef` も同じ方針で
    `arch_ops_t` 経由に揃える（要調査: 具体的にどの分岐か）。
 6. **ユーザ空間アドレス窓の予約**（2026-12-05 完了）: x86_64 の ET_EXEC/Wine/i386
    窓と arm64 の Wine 用窓（low/high/4G/exe、PCI 走査後の MMIO 窓）を
@@ -780,7 +770,7 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
 
 ### 8.2 GDT/IDT ヘッダの扱い
 
-`Kernel/Arch/arm64/cpu/GDT_Main.h`, `IDT_Main.h` はヘッダのみ存在し `.c` 実体が
+`Kernel/Source/Arch/arm64/cpu/GDT_Main.h`, `IDT_Main.h` はヘッダのみ存在し `.c` 実体が
 無い（0.4節）。これは「x86_64専用ヘッダを共有includeパスの都合で空でも置いている」
 状態と推測されるが、実際に誰がこれをincludeしているか確認し、
 - 誰も参照していなければ削除
@@ -789,7 +779,7 @@ FAT テーブル管理、BPB パース、ディレクトリエントリ操作の
 
 ### 8.3 ドライバのアーキ依存性監査
 
-`Kernel/Drivers/` 配下の各ドライバが x86_64 専用ハードウェア（例: `PS2`は
+`Kernel/Source/Drivers/` 配下の各ドライバが x86_64 専用ハードウェア（例: `PS2`は
 レガシーPC/AT互換のみ）を対象にしているのか、PCI/USB経由で本質的に
 アーキ非依存（AHCI/NVMe/VirtIOBlk/VirtIONet/USB各種コントローラ等）なのかを
 `Makefile`（`driver_build`ターゲット）のビルド条件で棚卸しし、
@@ -848,14 +838,14 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
 
 **進捗: 完了 (2026-08-24)**
 - [x] 9.1: `device_type_t` に `DEVICE_TYPE_PLATFORM` を追加。新設
-      `Kernel/Drivers/Module/PlatformBuiltinDrivers.c` が
+      `Kernel/Source/Drivers/Module/PlatformBuiltinDrivers.c` が
       ACPI/Timer/LAPIC/IOAPIC（x86_64）または ACPI/Timer/GIC（arm64）を
       `driver_manager_attach()` でDeviceRegistryに登録する。呼び出しは
       `kernel_main.c` の `driver_module_manager_init()` 完了**直後**
       （DeviceRegistryが存在する最初のタイミング）に配置し、
       各サブシステム自体の初期化呼び出し順序・タイミングは一切変更していない。
-      **スコープ限定**: `Kernel/Platform/acpi/` 等の物理ディレクトリ移動
-      （`Kernel/Drivers/Platform/{ACPI,IOAPIC,LAPIC,Timer}/`）は
+      **スコープ限定**: `Kernel/Source/Platform/acpi/` 等の物理ディレクトリ移動
+      （`Kernel/Source/Drivers/Platform/{ACPI,IOAPIC,LAPIC,Timer}/`）は
       **実施していない**。理由: この移動はブート最重要パスの
       include参照を横断的に書き換える必要があり、9.1本文が明記する
       「起動シーケンスのリスクを増やさないことを最優先する」という
@@ -866,13 +856,13 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
       安全に移行」が効かず、QEMU起動スモークテストでは検出できない
       機能退行リスクが高いと判断したため、実装着手後に方針を確認して決定）。
       `device_type_t` に `DEVICE_TYPE_NET_PROTOCOL` を追加。新設
-      `Kernel/Drivers/Module/NetworkBuiltinDrivers.c` が
+      `Kernel/Source/Drivers/Module/NetworkBuiltinDrivers.c` が
       Ethernet/ARP/IPv4/ICMP/UDP/TCP/DHCPの7層それぞれを
       `"<Name>_Driver"` という個別名でDeviceRegistryに登録し、各層の
       **実際の公開関数ポインタから成る本物のvtable**（`ethernet_builtin_
       driver_t` 等、7種の型）と、実際の `#include` 依存関係から
       調査した正確な `deps[]`（例: `DHCP_Driver` → `{IPv4_Driver,
-      UDP_Driver}`）を持たせた。**スコープ限定**: `Kernel/Network/` 内部の
+      UDP_Driver}`）を持たせた。**スコープ限定**: `Kernel/Source/Network/` 内部の
       層間呼び出し（例: `ARP.c` が `ethernet_send()` を直接呼ぶ）は
       vtable経由（`driver_manager_find()`）への書き換えを**行っていない**
       ---既存の直接C関数呼び出しのまま。よって `deps[]` は現状
@@ -894,7 +884,7 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
   device_driver`/`module_init()` という**モジュールと同じ登録インターフェース**を使う
   ドライバ）に相当する。ACPI/Timer/LAPIC/IOAPIC を `driver_module_descriptor_t` /
   `driver_binary_t` と同じ vtable 形状のまま、`.ELF` に分離せず
-  `Kernel/Drivers/Platform/{ACPI,Timer,LAPIC,IOAPIC}/` にソースを置いて
+  `Kernel/Source/Drivers/Platform/{ACPI,Timer,LAPIC,IOAPIC}/` にソースを置いて
   **カーネル本体に直接リンクし、`driver_module_init()` 相当の初期化関数を
   カーネル起動シーケンスの中で直接呼び出す**。DeviceRegistry/DriverManager には
   通常のロード済みドライバと同じ形で登録されるため、`OSDebug` 等から見た
@@ -908,8 +898,8 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
 
 ### 9.1 ACPI/Timer/LAPIC/IOAPIC の組込みドライバ化
 
-1. `Kernel/Platform/acpi/`, `interrupt/`, `timer/` を
-   `Kernel/Drivers/Platform/{ACPI,IOAPIC,LAPIC,Timer}/` へ再配置
+1. `Kernel/Source/Platform/acpi/`, `interrupt/`, `timer/` を
+   `Kernel/Source/Drivers/Platform/{ACPI,IOAPIC,LAPIC,Timer}/` へ再配置
 2. 各サブシステムに `driver_module_descriptor_t` 相当の記述子を持たせる
    （`driver_api.h` の `device_type_t` に `DEVICE_TYPE_PLATFORM` 等の新カテゴリを
    追加する必要がある）
@@ -919,7 +909,7 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
    **見た目の登録のされ方だけを他ドライバと統一する**のがこのタスクの本質で、
    起動シーケンスのリスクを増やさないことを最優先する）
 4. arm64 側は LAPIC/IOAPIC の代わりに GIC が対象になる。案Aの枠組みは
-   アーキ非依存なので `Kernel/Drivers/Platform/GIC/` として同様に扱う
+   アーキ非依存なので `Kernel/Source/Drivers/Platform/GIC/` として同様に扱う
    （8章のアーキ差解消と合流するタスク）
 
 ### 9.2 ARP/DHCP/Ethernet/ICMP/TCP/UDP/IPv4 の真のドライバモジュール化
@@ -927,8 +917,8 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
 こちらは `network_stack_init()` が既にドライバモジュール初期化後の遅いタイミングで
 呼ばれているため（0.5節）、真に `.ELF` として分離しロード可能にできる。
 
-1. `Kernel/Network/{arp,dhcp,ethernet,icmp,tcp,udp}/` を
-   `Kernel/Drivers/Net/{ARP,DHCP,Ethernet,ICMP,TCP,UDP,IPv4}/` へ再配置
+1. `Kernel/Source/Network/{arp,dhcp,ethernet,icmp,tcp,udp}/` を
+   `Kernel/Source/Drivers/Net/{ARP,DHCP,Ethernet,ICMP,TCP,UDP,IPv4}/` へ再配置
    （IPv4は現状どこに実装があるか要確認。`Network/` 直下に無ければ
    `ethernet` か新規ディレクトリに存在するはず）
 2. 各プロトコル層を `driver_module_descriptor_t` としてエクスポートし、
@@ -948,7 +938,7 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
    依存し得るため境界事例）は `DRIVER_MAX_DEPS` を増やすか、`deps[]` を
    可変長にする改修を行う。ロード順序は既存の `driver_module_manager_init()` の
    依存解決ロジック（`deps[]` を見て未ロードの依存モジュールを先にロードする
-   仕組みが既にあるはずなので `Kernel/Drivers/Module/DriverModule.c` で要確認）
+   仕組みが既にあるはずなので `Kernel/Source/Drivers/Module/DriverModule.c` で要確認）
    をそのまま流用する。
 
 ---
@@ -956,18 +946,18 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
 ## 10. P6: Linux 互換層の独立サブシステム化
 
 **進捗: 完了 (2026-08-24)**
-- [x] 項目1: `git mv Kernel/Core/syscall/Syscall_LinuxCompat.c
-      Kernel/Compat/Linux/Syscall_LinuxCompat.c`（2991行）。全ての
+- [x] 項目1: `git mv Kernel/Source/Core/syscall/Syscall_LinuxCompat.c
+      Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c`（2991行）。全ての
       `#include` が `Kernel/` ルート相対パスだったため、移動に伴う
-      パス修正は不要だった。新設 `Kernel/Compat/Linux/
+      パス修正は不要だった。新設 `Kernel/Source/Compat/Linux/
       Syscall_LinuxCompat.h` で `linux_syscall_dispatch()` と新設
       `linux_compat_layer_register()` を宣言（従来
       `Syscall_Dispatch.c` 内に手書きされていた `extern` 前方宣言を廃止）。
-      `Kernel/Compat/Makefile`（`Core/Makefile` 等と同じ `find` パターン）
+      `Kernel/Source/Compat/Makefile`（`Core/Makefile` 等と同じ `find` パターン）
       を新設し、トップレベル `Kernel/Makefile` の `include` チェーンに追加
-- [x] 項目2: `Kernel/Compat/compat_types.h`（`compat_layer_t`/
+- [x] 項目2: `Kernel/Source/Compat/compat_types.h`（`compat_layer_t`/
       `compat_dispatch_fn_t`/`process_abi_t`）と
-      `Kernel/Compat/compat_registry.c`（`compat_registry_init`/
+      `Kernel/Source/Compat/compat_registry.c`（`compat_registry_init`/
       `_register`/`_find`、最大4層、名前衝突時は再登録で上書き）を新設。
       `Syscall_Dispatch.c` の `if (process_get_current_abi_mode() ==
       PROCESS_ABI_LINUX) { linux_syscall_dispatch(...); }` を
@@ -980,23 +970,23 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
       （`(num, a1...)`）ではなく、実際に存在する
       `linux_syscall_dispatch(saved_rsp, num, arg1..arg6)` の実シグネチャに
       合わせた（存在しない層のために不要な抽象化をしないという判断）
-- [x] 項目3: `process_abi_t` を `Kernel/Compat/compat_types.h` に新設。
-      **スコープ限定**: `Kernel/Core/process/ProcessScheduler.h` の
+- [x] 項目3: `process_abi_t` を `Kernel/Source/Compat/compat_types.h` に新設。
+      **スコープ限定**: `Kernel/Source/Core/process/ProcessScheduler.h` の
       `PROCESS_ABI_IMPLUS`/`PROCESS_ABI_LINUX` マクロ（生の `uint8_t` 比較）
       は変更していない。理由: プロセス/スケジューラサブシステムは
       カーネル全体から極めて広範囲に参照されており、新しい名前付き型を
       そこに導入するのは本フェーズのスコープ（Linux互換層自体の分離）を
       超えるリスクを伴うため。`compat_types.h` の `process_abi_t` は
-      同じ値集合に対する `Kernel/Compat/` 側の型付きビューとして機能する
+      同じ値集合に対する `Kernel/Source/Compat/` 側の型付きビューとして機能する
 - [x] 項目4: POSIX層（`Userland/POSIX/`）とのカーネル/ユーザランド境界の
       違いのドキュメント化は、計画どおりP7（ドキュメント刷新）に実施
 - [x] `make ARCH=x86_64 all` → `image_livecd` → QEMU実機起動で
       P6合算の回帰確認（後述）
 
-1. `Kernel/Compat/Linux/` を新設し、`Kernel/Core/syscall/Syscall_LinuxCompat.c`
+1. `Kernel/Source/Compat/Linux/` を新設し、`Kernel/Source/Core/syscall/Syscall_LinuxCompat.c`
    と、それが依存する Linux 固有の定数・構造体変換（errno マッピング、
    `uname` 文字列、`stat`/`timespec` レイアウト変換等）をここに移動する
-2. `Kernel/Core/syscall/Syscall_Dispatch.c` の
+2. `Kernel/Source/Core/syscall/Syscall_Dispatch.c` の
    `if (abi == PROCESS_ABI_LINUX) { linux_syscall_dispatch(...); }` を、
    将来の他OS互換層追加を見据えた**互換レイヤ登録テーブル**に置き換える:
    ```c
@@ -1007,15 +997,15 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
        compat_dispatch_fn_t dispatch;
    } compat_layer_t;
    ```
-   `Kernel/Compat/Linux/Syscall_LinuxCompat.c` はこの `compat_layer_t` を
-   1つエクスポートし、`Kernel/Compat/compat_registry.c`
-   （新設、`Kernel/Core/syscall` からは独立させる）が起動時に登録を集約する
+   `Kernel/Source/Compat/Linux/Syscall_LinuxCompat.c` はこの `compat_layer_t` を
+   1つエクスポートし、`Kernel/Source/Compat/compat_registry.c`
+   （新設、`Kernel/Source/Core/syscall` からは独立させる）が起動時に登録を集約する
 3. ABI 判定自体（`ELF_Loader.c` の `EI_OSABI==ELFOSABI_LINUX` 検出）は
    ローダの責務のまま残すが、判定結果の型 `process_abi_t` の定義を
-   `Kernel/Compat/compat_types.h` に移し、将来 `PROCESS_ABI_BSD` 等を
-   追加する際に `Kernel/Compat/` だけを見ればよい状態にする
+   `Kernel/Source/Compat/compat_types.h` に移し、将来 `PROCESS_ABI_BSD` 等を
+   追加する際に `Kernel/Source/Compat/` だけを見ればよい状態にする
 4. `Userland/POSIX/` との関係整理: POSIX 層はユーザランド側の互換レイヤであり
-   `Kernel/Compat/Linux/`（カーネル側のLinux syscall番号ABI互換）とは
+   `Kernel/Source/Compat/Linux/`（カーネル側のLinux syscall番号ABI互換）とは
    **別の層**であることをドキュメントで明記する（フェーズ7）。両者を混同すると
    将来の変更で境界がなし崩しになる
 
@@ -1032,7 +1022,7 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
       - [x] `Docs/Architecture/VFS_and_FileSystems.md` — P2後のVFS設計、
             `vfs_driver_t`契約、`vfs_resolve_candidates()`、最小読み取り
             専用FSドライバのコード例、exFAT実装の技術解説
-      - [x] `Docs/Architecture/Compat_Layers.md` — `Kernel/Compat/`の設計、
+      - [x] `Docs/Architecture/Compat_Layers.md` — `Kernel/Source/Compat/`の設計、
             POSIX層との違いの表、新規互換層追加手順のコード例（P6後）
       - [x] `Docs/Architecture/Network_Stack.md` — P5ハイブリッド設計の
             詳解、7層のvtable一覧、**「なぜ真の個別ELF化をしなかったか」
@@ -1069,7 +1059,7 @@ GICv2/GICv3 とも）でログイン〜ウィンドウマネージャのデス�
 - `Docs/Architecture/VFS_and_FileSystems.md` — VFS設計（P2後の名前非依存設計）、
   FSドライバの書き方、exFAT実装の解説。コード例: 最小の読み取り専用FSドライバを
   1つ書き下ろす
-- `Docs/Architecture/Compat_Layers.md` — `Kernel/Compat/` の設計、
+- `Docs/Architecture/Compat_Layers.md` — `Kernel/Source/Compat/` の設計、
   新しいOS互換層を追加する手順をコード例付きで説明（P6後）
 - `Docs/Architecture/Network_Stack.md` — プロトコルスタックのドライバ化後の
   構成、レイヤ間結線APIの使い方

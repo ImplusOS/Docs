@@ -1,15 +1,15 @@
 # VFS and Filesystems — ImplusOS
 
 *Last reviewed: 2026-08-29 (post phase P2 of `Docs/Others/TODO_OS_Refactor.md`;
-re-verified against `Kernel/Core/vfs/VFS.c` and `Kernel/Drivers/FileSystem/`).*
+re-verified against `Kernel/Source/Core/vfs/VFS.c` and `Kernel/Source/Drivers/FileSystem/`).*
 
 ## 1. Overview
 
-`Kernel/Core/vfs/VFS.c` is a thin, name-independent dispatch layer over a set of
+`Kernel/Source/Core/vfs/VFS.c` is a thin, name-independent dispatch layer over a set of
 mounted `vfs_driver_t` vtables. It does not know that FAT32, ISO9660, or exFAT
 exist — it only knows about **prefixes** (path routing) and **media kinds**
 (default-filesystem selection). Every real filesystem's code lives entirely
-outside `VFS.c`, in `Kernel/Drivers/FileSystem/<Name>/`.
+outside `VFS.c`, in `Kernel/Source/Drivers/FileSystem/<Name>/`.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -37,7 +37,7 @@ outside `VFS.c`, in `Kernel/Drivers/FileSystem/<Name>/`.
 
 ## 2. `vfs_driver_t` — the contract every filesystem implements
 
-Defined in `Kernel/include/kernel/interfaces/vfs_types.h`:
+Defined in `Kernel/Source/include/kernel/interfaces/vfs_types.h`:
 
 ```c
 typedef enum {
@@ -88,7 +88,7 @@ bool vfs_set_default_fs_by_kind(vfs_media_kind_t kind);
 ```
 
 which scans mounted drivers for the first one whose `media_kind` matches. See
-`Kernel/Core/kernel_main.c`'s `all_fs_initialize()`:
+`Kernel/Source/Core/kernel_main.c`'s `all_fs_initialize()`:
 
 ```c
 if (fat_ok)   vfs_mount("", fat32_vfs_get_driver());
@@ -147,11 +147,11 @@ Before this refactor, adding a filesystem meant three files: the driver
 implementation, a `*_Client.c` proxy (driver-module lookup), and a
 `*_VFS_Adapter.c` (type conversion to `vfs_file_t`). That is now two:
 
-1. **The driver itself**, `Kernel/Drivers/FileSystem/<Name>/<Name>_Main.c` —
+1. **The driver itself**, `Kernel/Source/Drivers/FileSystem/<Name>/<Name>_Main.c` —
    a normal loadable driver module (see `Docs/Architecture/
    Driver_Module_Guide.md`), exporting `driver_module_init()` and its own
    native file-handle type (e.g. `exFAT_FILE`).
-2. **A `*_VFS_Bridge.c/.h`** in `Kernel/Drivers/Module/` — looks the driver
+2. **A `*_VFS_Bridge.c/.h`** in `Kernel/Source/Drivers/Module/` — looks the driver
    module up once via `driver_manager_find(DEVICE_TYPE_FILESYSTEM, "...")`,
    lazily calls its `init()`, and converts between the driver's native
    handle type and `vfs_file_t`. This is the file that actually implements
@@ -160,7 +160,7 @@ implementation, a `*_Client.c` proxy (driver-module lookup), and a
 ### Worked example: the smallest possible read-only bridge
 
 This is the shape every bridge follows (trimmed from
-`Kernel/Drivers/Module/exFAT_VFS_Bridge.c` — see that file for the complete,
+`Kernel/Source/Drivers/Module/exFAT_VFS_Bridge.c` — see that file for the complete,
 buildable version with all fields wired up):
 
 ```c
@@ -227,7 +227,7 @@ That is the entire integration surface — `VFS.c` itself never needs to change.
 
 ## 6. exFAT — read-only implementation notes
 
-`Kernel/Drivers/FileSystem/exFAT/exFAT_Main.c` implements the exFAT format
+`Kernel/Source/Drivers/FileSystem/exFAT/exFAT_Main.c` implements the exFAT format
 per the Microsoft "exFAT File System Specification" (2019-08-28), **read-only**
 for now (`write_file`/`write_at`/`creat`/`mkdir`/`unlink`/`truncate` all return
 `false`; see `Docs/Others/TODO_OS_Refactor.md` 6.3 for the staged-rollout
@@ -276,7 +276,7 @@ two minutes) on every start; caches keyed on mtimes (fontconfig, GTK's icon
 cache) never validated.
 
 Times are now asked of the filesystem through two optional hooks
-(`Kernel/include/kernel/interfaces/vfs_times.h` has the types):
+(`Kernel/Source/include/kernel/interfaces/vfs_times.h` has the types):
 
 ```c
 bool (*get_times)(const char *path, vfs_file_t *file, vfs_times_t *out);

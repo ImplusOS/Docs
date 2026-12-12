@@ -9,7 +9,7 @@ decision that CI/CD isn't very important for this project).*
 > `boot-smoke-test.yml`, `docs-lint.yml`, `static-analysis.yml`) and the
 > `.markdownlint.jsonc` do not exist here yet — this document is the design
 > spec for them. What *is* already wired in is the build-side hook:
-> `Kernel/config/arch.mk` accepts `make CI=1 ...` to promote warnings to
+> `Kernel/Source/config/arch.mk` accepts `make CI=1 ...` to promote warnings to
 > `-Werror` (§3), and its comments reference the intended `build.yml`. Adding
 > the actual workflow files is the remaining P8 work.
 
@@ -47,7 +47,7 @@ the "Install Homebrew" / "Install cross-compiler toolchain" steps in
 
 ## 3. `-Werror` exists but is off by default
 
-`Kernel/config/arch.mk` supports `make CI=1 ...` to promote every warning in
+`Kernel/Source/config/arch.mk` supports `make CI=1 ...` to promote every warning in
 `KERNEL_CFLAGS` (`-Wall -Wextra -Wtype-limits -Wconversion -Wsign-conversion
 -Wshadow`) to a hard error. `build.yml` does **not** pass `CI=1`: as of this
 CI setup pass, the kernel tree has several pre-existing warnings (mostly
