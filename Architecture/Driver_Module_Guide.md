@@ -42,7 +42,7 @@ when existing modules stop working, the minor version when something is added.
 | `WiFi_Driver` (PCI, experimental), `AIC8800_Driver` (USB, on demand) | NIC | 55 |
 | `IntelGen9_Display_Driver` | Display | 60 |
 | `ImplusOS_Generic_Display_Driver` | Display | 90 |
-| `UDF_Driver`, `FAT32_Driver`, `ISO9660_Driver`, `ExtFS_Driver` | Filesystem | 99, 100, 100, 110 |
+| `UDF_Driver`, `FAT32_Driver`, `ISO9660_Driver`, `ExtFS_Driver`, `FatVolume_Driver` | Filesystem | 99, 100, 100, 110, 111 |
 | `CMOS_RTC_Driver` | RTC | 100 |
 
 ## How a module is started
@@ -167,5 +167,10 @@ The ungrouped fields repeat some of these for older modules.
 - **Sizes**: a module file may be 2 MiB and its memory image 4 MiB. Put larger
   data in `Drivers/Firmware/<Name>/` and read it with `fs`.
 - **Limits**: 32 preloaded modules, 64 loaded in all.
+- **Data volumes**: a filesystem module that fills in `fs_volume_ops_t` (`probe`,
+  `mount`, `unmount`, `format`) is offered every partition
+  ([Volumes](VFS_and_FileSystems.md#volumes)).
+- **Offsets are 64-bit** since API 3.0. State the largest file in
+  `max_file_size`.
 - **Adding to the ABI**: append to the structure and raise the minor version.
   Rebuild every module if you change the layout.

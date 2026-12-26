@@ -8,10 +8,11 @@ It knows mount prefixes and kinds of media, never the name of a filesystem.
 | Path | Filesystem | Storage |
 |---|---|---|
 | `/` | FAT32, or ISO9660 or UDF when booted from a disc | Boot medium |
-| `/mnt/<name>` | ext2/3/4 | Every ext volume found on any disk |
-| `/tmp`, `/run`, `/var`, `/dev/shm` | tmpfs | RAM |
-| `/etc` | tmpfs over the boot medium's `/etc` | Changes are lost at reboot |
-| `/dev` | DevFS | Devices |
+| `/mnt/<name>` | ext2/3/4, exFAT, FAT12/16/32 | Every volume found on any disk, see [Volumes](#volumes) |
+| `/tmp`, `/run`, `/dev/shm` | tmpfs | RAM |
+| `/etc`, `/var` | Part of `/` | Boot medium. `/var/run` and `/var/lock` lead to `/run` |
+| `/etc`, `/var` when `/` is read-only | tmpfs; `/etc` lies over the medium's | Changes are lost at reboot |
+| `/dev` | DevFS | Devices, and disks as `/dev/disk<N>` and `/dev/disk<N>p<M>` |
 | `/proc`, `/sys` | ProcFS, SysFS | Generated |
 
 The table has 16 entries. Pseudo-filesystems are listed in `VFS_Pseudo.c`.
@@ -25,9 +26,112 @@ The table has 16 entries. Pseudo-filesystems are listed in `VFS_Pseudo.c`.
 3. With several root candidates, optical media is the default if present, then
    disks.
 
-`/etc` is an **overlay** mount: new files go to tmpfs and hide the ones on the
+Booted from a disc, `/etc` is an **overlay** mount: new files go to tmpfs and
+hide the ones on the
 medium, and listing the directory merges both. That is how the DHCP client
 replaces `resolv.conf` without writing to the disk.
+
+### Mounts made by programs
+
+`mount`, `umount2` and `pivot_root` do not touch the table above. They change a
+list of path aliases (`Core/VFS/MountTable.c`): a target, and the path that is
+really used. `vfs_locate()` in `VFS.c` translates a path once, after cleaning it
+and before looking for a filesystem. Code that receives a path from a program
+and does not go through a public VFS function must call `mount_translate()`.
+
+| Type | What the target shows |
+|---|---|
+| A block device | The volume, mounted at `/mnt/<name>` if it was not |
+| `bind`, with or without `MS_REC` | The source path |
+| `tmpfs` | A new folder in `/run/.mounts`, removed by `umount` |
+| `proc`, `sysfs`, `devtmpfs`, `devpts` | The one the system has |
+| `fuse`, `fuse.<name>`, `fuseblk` | A folder served by a program, see [FUSE](#fuse) |
+
+- The system list is changed by root only. A process gets its own copy with
+  `CLONE_NEWNS`, and children inherit it. Inside a user namespace a process may
+  change its own copy, but cannot mount a block device.
+- In a new user namespace the entries taken over are locked: they cannot be
+  unmounted, moved or made writable, and a plain bind of a folder above one is
+  refused. Otherwise a sandboxed program could take away the empty folder that
+  hides `/home`. `devtmpfs` cannot be mounted there.
+- Permissions are checked along the path the program sees. A bind mount
+  therefore checks once, when it is made, that its source may be reached.
+- An open file or folder also keeps its real path. When the list changes,
+  `mount_express()` finds where that place is visible now.
+- `mount_translate()` must run once per path. Pass the path the program sees to
+  `vfs_*` functions and the translated one only to helpers that do not
+  translate, such as `devfs_path_rdev()`. After `pivot_root()` a second
+  translation gives a wrong path.
+- The kernel's own folders in `/run/.mounts` are made and removed with
+  `process_use_real_paths()`. When the last process with a list is gone,
+  `linux_mount_collect()` removes the folders that nobody else uses.
+- A read-only entry refuses writes in `VFS_Access.c`, so it holds for programs
+  and not for the kernel itself.
+- Mount propagation flags are accepted and do nothing: a private copy never
+  receives later changes of the system list.
+- A list has 64 entries.
+- Each entry has its own device number in `stat()`, so programs that stop at a
+  filesystem boundary work.
+- Open files keep a mount busy. A process whose current folder is on it does not.
+
+### FUSE
+
+`Core/VFS/Fuse/` lets a program serve a filesystem through `/dev/fuse`. The
+mounted tree is `/.fuse/<n>`, and the target is an alias of it.
+
+- A user may mount only on a folder they own, at most 8 at a time, without
+  `allow_other`. Nobody else sees into such a mount, root included, so cleaning
+  up as root cannot reach files on the other side. Only the owner and root may
+  unmount it.
+- When the program ends, its mounts disappear and waiting calls get `ENOTCONN`.
+- Requests wait inside the kernel instead of being run again, because a request
+  that was sent may already have changed something.
+
+## Volumes
+
+`Core/VFS/Volume.c` finds the partitions of every disk: GPT, MBR with logical
+partitions, or a filesystem without a table. It asks each filesystem module that
+has `volumes` operations whether it knows the content. Known volumes are mounted
+at `/mnt/<name>` the first time something looks at `/mnt`. The name is the label,
+made unique, or `disk<N>p<M>`.
+
+| Flag | Meaning |
+|---|---|
+| `SYSTEM` | On the partition the system runs from. Cannot be unmounted or formatted |
+| `EFI` | An EFI system partition. Not mounted by itself |
+| `CAN_MOUNT` | A module knows the filesystem |
+| `FOREIGN` | A Linux program is needed to mount it |
+
+- **Unmounting** fails with `EBUSY` while a file or folder on the volume is open.
+  A volume the user has ejected stays ejected until it is mounted by hand.
+- **Block nodes.** `/dev/disk<N>p<M>` belongs to root (0600). Opening one for
+  writing is refused while a mounted volume overlaps it, and mounting is refused
+  while a writer has it open. The raw disk system calls follow the same rule.
+- **System calls.** `SYSCALL_VOLUME_LIST` is open to everybody.
+  `SYSCALL_VOLUME_CONTROL` is for root, so applications ask loginui through the
+  [broker](Userland.md): connecting and ejecting need no password, formatting and
+  changing partitions do. The partition table is written by
+  `com.ImplusOS.loginui/DiskTable.c`, not by the kernel. It changes GPT only and
+  refuses a table whose checksums are wrong.
+
+### Volumes the kernel has no driver for
+
+`VolumeForeign.c` recognises NTFS, Btrfs, XFS, APFS, HFS+ and F2FS by their
+signatures. loginui runs `/usr/bin/volume-tool`
+(`Vendor/LinuxRuntime/volume-tool.sh`), which mounts them through FUSE with
+programs from Debian. BitLocker, LUKS and LVM volumes are only named.
+
+| | Read | Write | Format | Check |
+|---|---|---|---|---|
+| ext2/3/4 | Kernel | Kernel | `mke2fs` | `e2fsck` |
+| exFAT, FAT | Kernel | Kernel | Kernel | `fsck.exfat`, `fsck.fat` |
+| NTFS | `ntfs-3g` | `ntfs-3g` | `mkntfs` | `ntfsfix` |
+| Btrfs | `grub-mount` | - | - | `btrfs check`, without repair |
+| XFS, HFS+, F2FS | `grub-mount` | - | - | - |
+| APFS | `fsapfsmount` | - | - | - |
+
+XFS cannot be checked: `xfs_repair` needs a larger sparse file in memory than
+tmpfs allows.
 
 ## Filesystem modules
 
@@ -45,9 +149,22 @@ filesystem needs no change to the kernel.
 | `probe_media` | Recognizes the volume when looking for the boot partition |
 | `find_file` | Returns an ID for the file. Two open files with the same ID are the same file |
 | `release_id` | For filesystems whose IDs must stay reserved while a file is open |
+| `get_owner`, `set_owner` | For filesystems that store owners (driver API 2.9) |
+| `volumes` | Makes it a filesystem for data volumes: `probe`, `mount`, `unmount`, `format` |
 | `rename`, `symlink`, `get_times`, `set_mode`, `get_space`, ... | Optional |
 
-File sizes and offsets are 32-bit, so a file can be at most 4 GiB.
+File sizes and offsets are 64-bit. Each driver states its largest file in
+`max_file_size`; 0 means the limit of the VFS, 16 TiB, which is what a 32-bit
+page number in the page cache can reach. The VFS refuses writes beyond the limit
+before the driver sees them, and Linux programs get `EFBIG`.
+
+| Filesystem | Largest file |
+|---|---|
+| ext4, UDF, exFAT | 16 TiB |
+| FAT32, ISO 9660, tmpfs | 4 GiB |
+
+A writable shared mapping (`MAP_SHARED`) reaches only the first 4 GiB of a file.
+The ZIP functions of the file manager refuse files and archives over 4 GiB.
 
 ## FAT32
 
@@ -57,18 +174,32 @@ several things that Linux programs expect:
 | Missing | What the driver or kernel does |
 |---|---|
 | Symbolic links | Stores them as small "XSym" files |
-| Permissions, owners | Reports files as executable (0755); `chmod` has no effect |
+| Permissions | Reports files as executable (0755, or 0700 in a home folder); `chmod` has no effect |
+| Owners | Root gives whole folders to a user, see [Users and permissions](Memory_and_Hardening.md#users-and-permissions). `chown` to anyone else fails with `EPERM` |
+| UTF-8 names | Long names are stored as UTF-16. Names written by older versions, one byte per unit, are still read |
 | Stable file IDs | Keeps an ID for an open file through a rename or delete |
 | Case-sensitive names | Finds names regardless of case, and keeps the case they were created with |
+
+The driver remembers where a name is in its directory, and which names do not
+exist (`g_name_cache`), because a lookup otherwise reads the whole directory.
+Sizes and times are not remembered; they are read from the entry each time. Code
+that adds or removes a directory entry must call `fat32_directory_changed()`.
 
 Programs that keep a socket directory or check a file mode under `/home` need
 another place. Wine uses `/run/user/<uid>` for this reason.
 
+## exFAT and FAT on data volumes
+
+`Drivers/FileSystem/FatVolume/` reads and writes exFAT, FAT12, FAT16 and FAT32
+on volumes other than the boot medium, and formats them. It is separate from the
+root FAT32 driver, which carries the workarounds listed above. A data volume has
+no owners or modes, so every user may read and write it, and symbolic links are
+refused with `EPERM`. Extending a file writes zeros into the new part.
+
 ## ext2, ext3, ext4
 
-`Drivers/FileSystem/ExtFS/` looks at every partition of every disk and mounts up
-to 8 volumes, each at `/mnt/<label>`, or `/mnt/disk<N>p<M>` if it has no usable
-label. The journal is replayed at mount.
+`Drivers/FileSystem/ExtFS/` mounts up to 8 volumes. The journal is replayed at
+mount.
 
 - **Refused**: volumes with incompatible features the driver does not know.
 - **Read-only**: volumes with features it can read but not maintain (for
@@ -81,19 +212,35 @@ The kernel log says why. To try it, pass `QEMU_DATA_DISK=<raw image>`.
 
 Small files are in the kernel heap; larger ones use separate pages and grow
 without being copied. Modes, links and times are kept, which is why programs
-that need them can run from `/tmp`. Limits: 16384 files, paths of 256 bytes.
+that need them can run from `/tmp`. Hard links work. `/tmp` and `/dev/shm` are
+open to everybody (01777); loginui empties them when a session ends. Limits: 16384 files, paths of 256 bytes.
 
 ## DevFS
 
-`null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`, `pts/`, `kmsg`,
+`null`, `zero`, `full`, `random`, `urandom`, `tty`, `console`, `ptmx`, `pts/`, `kmsg`,
 `applog`, `dri/card0`, `dri/renderD128`, `input/event0`, `input/event1`,
-`snd/controlC0`, `snd/pcmC0D0p`.
+`snd/controlC0`, `snd/pcmC0D0p`, `fuse`, and one block node for each disk and
+partition. `/sys/block` describes the same disks.
+
+Every node has an owner and a mode, and `VFS_Access.c` enforces them. Disks
+belong to root with mode 0600. A terminal in `/dev/pts` belongs to whoever opened
+it, and `chown` and `chmod` on it work. `/dev/tty` opens only for a process that
+has a controlling terminal.
+`/dev/console` is the serial log; X servers write their log to it.
+
+`dev_read` and `dev_write` get a kernel buffer, like `read_at` and `write_at`.
+The system call copies to and from the program. `dev_ioctl` gets the argument of
+the program unchanged and copies by itself.
 
 ## Consistency
 
-- **Caches.** The VFS reports every write, truncation, deletion and rename to
-  the shared file cache through `vfs_set_content_watch()`. Code that changes a
+- **Caches.** `vfs_read_at()` reads through the shared file cache, and
+  `vfs_read_at_direct()` goes past it. The VFS reports every write, truncation,
+  deletion and rename to the cache through `vfs_set_content_watch()`. A write
+  drops only the pages it touched. Code that changes a
   file without going through the VFS must call `vfs_note_content_changed()`.
+- **`readdir`** of a driver returns 1 with an entry, 0 at the end and a negative
+  value on an error.
 - **Shared mappings.** Reads and writes of a file with writable `MAP_SHARED`
   mappings go through the mapped pages (`vfs_set_mapped_files()`).
 - **Lookups.** `vfs_find_file()` allocates a handle. Release it with
@@ -101,4 +248,15 @@ that need them can run from `/tmp`. Limits: 16384 files, paths of 256 bytes.
   if it was opened.
 - **Times.** When a filesystem stores none, the boot time is reported, so times
   never change by themselves.
+- **Change events.** `FsNotify.c` implements `inotify`. The VFS and tmpfs report
+  opens, writes, renames and deletions by path to `fsnotify_emit*()`, and
+  `fsnotify_active()` makes that free when nobody watches. Limits: 256 instances,
+  8192 watches, 16384 queued events.
+- **Sparse files.** `SEEK_DATA` and `SEEK_HOLE` work; a filesystem that does not
+  record holes reports one block of data up to the end.
+- **Names of open files.** `/proc/<pid>/fd/<n>` gives the real path, with
+  ` (deleted)` when it is gone.
+- **Modes without storage.** FAT32 keeps no owners or modes. loginui assigns them
+  to whole trees with `vfs_assign_tree()`: a home folder is 0700. `stat` and
+  `fstat` report the same values. `chmod` on one file is not kept.
 - **Locks.** `fcntl` and `flock` locks are in `Core/Syscall/FileLock.c`.

@@ -78,6 +78,10 @@ Keep `llvm` and `lld` at matching versions. `shared-mime-info` provides
 Make does not track flags. After changing `Kernel/Source/Config/Arch.mk` or
 `EXTRA_KERNEL_CFLAGS`, delete `Build/$ARCH/Kernel` first.
 
+Objects of `Userland/API/Source/` do not notice changed headers. After changing a
+structure in one, delete the `.o` files under `Build/$ARCH/Userland` before
+`app_build`, or applications disagree about its layout.
+
 ## Build output
 
 | Path | Contents |
@@ -115,6 +119,14 @@ sector 2048. It needs no root access and no loop devices.
   non-ASCII names and files of 4 GiB or more.
 - **x86_64 images also boot from a legacy BIOS.** The boot code is stored
   between the GPT and the partition.
+
+### Tools for other filesystems and SSH
+
+`Vendor/LinuxRuntime/stage-storage.sh` adds the packages in
+`packages.storage.lock` to the runtime: `ntfs-3g`, `e2fsprogs`, `grub-mount`,
+`fsapfsmount`, `btrfs-progs`, `xfsprogs`, `sshfs`, the OpenSSH client and
+`dropbear` and `bubblewrap`, with our scripts `volume-tool`, `remote-tool` and
+`sandbox`.
 
 ### LiveCD and install media
 

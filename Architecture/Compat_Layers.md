@@ -48,6 +48,12 @@ implements for x86_64 kernels (i386 included) and the arm64 directory for arm64.
 
 `uname` reports release `6.1.0-implus`.
 
+- Extended attributes are not stored. Reading one returns `ENODATA` and setting
+  one `EOPNOTSUPP`, which programs treat as "not supported here".
+- Inode numbers are made unique per mount before a program sees them
+  (`linux_public_ino`).
+- `/dev/ptmx`: `TIOCGPTPEER` returns a number from the caller's own table.
+
 ### Adding or fixing a Linux system call
 
 1. Implement it once in `Syscall_LinuxCompat.c`.
@@ -58,6 +64,8 @@ implements for x86_64 kernels (i386 included) and the arm64 directory for arm64.
    it causes failures that are much harder to trace.
 4. Remember that a blocking call is run again from the start
    ([Kernel Architecture](Kernel_Architecture.md#blocking)).
+   Record what has been done before parking, and return a partial count instead
+   of an error once some data has moved.
 5. Fix the cause in the kernel. Do not add a case for one program.
 
 The translator passes most guest system calls through to this layer, so a fix
@@ -103,7 +111,8 @@ certificates.
 | File | Purpose |
 |---|---|
 | `packages.seed.txt` | Packages wanted |
-| `packages.lock`, `packages.wine32.lock`, `packages.certs.lock` | Exact versions and hashes, from a dated Debian snapshot |
+| `packages.lock` | Exact versions and hashes, from a dated Debian snapshot |
+| `packages.wine32.lock`, `packages.certs.lock`, `packages.mozc.lock`, `packages.locale.lock`, `packages.storage.lock` | The same for packages `resolve.sh` does not look for. These are written by hand |
 | `resolve.sh` | Recomputes the lock from the seeds and the programs in the tree |
 | `fetch.sh` | Downloads and checks the packages |
 | `stage*.sh` | Unpack them into the staging directory |

@@ -38,6 +38,10 @@ access.
 - **exec and spawn** go through `Core/ELF/ELF_Loader.c`, which also decides the
   process's ABI. A program for the other CPU is started under the translator
   ([Compatibility Layers](Compat_Layers.md)).
+- **Priority**: a nice value from -20 to 19 scales a thread's time slice. A
+  thread runs only on the CPUs in its affinity mask.
+- **Identity**: user and group IDs, supplementary groups and umask are per
+  process and are inherited.
 - **Capabilities**: a mask (`PROCESS_CAP_*`) for serial, process, file, memory,
   input, signal, IPC, network and display. Processes get all of them by
   default.
@@ -55,6 +59,65 @@ thread and is **run again from the start** when it wakes. So:
 Waiters use `Core/Syscall/Poll_Wait.c` (poll, epoll and per-pipe channels),
 `Syscall_Futex.c` or `Core/Sync/WaitQueue.c`. Read the wait generation
 *before* checking the condition, or a wake-up between the two is lost.
+
+Code that cannot be run again, such as a FUSE request or a volume being
+formatted, may sleep in place with `process_park_current()` and take a
+`Core/Sync/SleepLock.c` lock. It must not hold a spinlock, and user memory must
+never be touched while `g_process_table_lock` is held.
+
+### Signals
+
+A signal is pending for one thread or for the process. Standard signals are
+pending once; real-time signals queue with their data. `SIGSTOP` and the terminal
+stop signals stop every thread of the process, `SIGCONT` resumes them, and the
+parent sees both through `wait4()`.
+
+A signal that is ignored, or whose default is to do nothing, does not disturb a
+blocked call. Otherwise the call ends with `EINTR`, or is run again if the
+handler was installed with `SA_RESTART` and the call allows it.
+
+### Starting a program
+
+- `exec` follows symbolic links for the program and for the interpreter of a
+  `#!` line, and stays inside a `chroot`.
+- A file that is neither an ELF file nor a script returns `ENOEXEC` before the
+  old program is thrown away, so a shell can still read it as a script.
+- Setuid and setgid bits are ignored.
+
+### Limits
+
+`setrlimit()` values are stored and inherited. Only `RLIMIT_NOFILE` is enforced.
+
+### Namespaces
+
+`Core/Process/Namespace.c` keeps one `namespace_set_t` per process. A child
+inherits it. `clone()`, `unshare()` and `setns()` change it.
+
+| Namespace | What is separate |
+|---|---|
+| UTS | Host and domain name |
+| IPC | System V shared memory: keys and ids. The segments go when the last process does |
+| Network | A loopback of its own and nothing else, see `Network_Stack.md` |
+| PID | Process numbers. `unshare()` moves only the children, as on Linux. Processes outside are neither listed in `/proc` nor reachable by number |
+| Mount | The mount table, see `VFS_and_FileSystems.md` |
+| User | The process may call itself uid 0. Its real uid still decides about files. `uid_map` and `gid_map` take one line and change what the process sees |
+
+Only root, or a process in its own user namespace that has `CAP_SYS_ADMIN`,
+may make the others. A
+cgroup namespace is refused with `EINVAL`: there are no cgroups. The links in
+`/proc/<pid>/ns/` give the numbers, and `setns()` takes an open one of them.
+
+### Capabilities
+
+`Core/Process/Capability.c` follows the Linux rules for `setuid()`, `exec()`,
+a new user namespace, the bounding set and the ambient set. They decide about:
+
+- mounts, new namespaces and the host name (`CAP_SYS_ADMIN`);
+- changing ids (`CAP_SETUID`, `CAP_SETGID`).
+
+Everything else asks for the real uid with `process_may_administer()` or
+`process_access_uid()`. Never use `process_get_credentials()` for a decision:
+in a user namespace a program chooses that uid itself.
 
 ## System calls
 
@@ -78,7 +141,7 @@ Numbers are in `Core/Syscall/Syscall.h` and dispatch is in
 | 200–219 | System information, DRM, evdev, raw disks, boot font |
 | 220–236 | AF_UNIX, audio, CPU usage, priority |
 | 250–254, 260–261 | Shutdown, memory totals, debug information |
-| 262–284 | Wi-Fi, kernel log, shared-memory descriptors, spawn with environment, disk and GPU usage, file information, network configuration |
+| 262–293 | Wi-Fi, kernel log, shared-memory descriptors, spawn with environment, disk and GPU usage, file information and owner, network configuration, sound volume, spawn with standard descriptors, uid of an AF_UNIX peer, volumes, firewall |
 
 Errors are negative `os_status_t` values (`Include/Kernel/Status.h`), chosen to
 equal negative errno values.
@@ -104,9 +167,16 @@ Native programs and Linux programs share one kernel table, split into ranges:
 | 768–1023, 0x8000 and up | AF_UNIX sockets (1024 in total) |
 | 1024–8191 | Files of Linux programs |
 
+`eventfd`, `timerfd`, `signalfd`, `inotify` and `epoll` descriptors are files of
+Linux programs too, and reads on them block.
+
 A Linux program never sees these numbers. `Compat/Linux/Linux_FdTable.c` gives
 each one its own table starting at 0. When a Linux program passes a file to a
 native one, the file is duplicated into the native range.
+
+Native programs share one set of numbers, so `file_dup2()` cannot give a child
+its own descriptor 0. To talk to a Linux program through pipes, start it with
+`process_spawn_with_stdio()`, which fills entries 0 to 2 of the child's table.
 
 ## IPC
 
@@ -123,14 +193,26 @@ native one, the file is duplicated into the native range.
   programs. `DRM_Client.c` serves native ones. Driver-specific commands go to
   the display module's `gpu_drm_ioctl`.
 - `Core/Sound/ALSA.c` provides `/dev/snd`. It needs an audio driver with the
-  `stream_*` functions.
-- `Core/TTY/Pty.c` provides pseudo-terminals.
+  `stream_*` functions. It also holds the master volume, which applies to every
+  program: the taskbar sets it with `SYSCALL_AUDIO_SET_VOLUME`, and Linux
+  programs see it as the ALSA controls "Master Playback Volume" and "Switch".
+- `Core/TTY/Pty.c` provides 32 pseudo-terminals. A terminal belongs to one
+  session, as on Linux: only the leader of a session without a terminal can take
+  a free one, `/dev/tty` is the terminal of the caller's session, and
+  `TIOCGPGRP` on any other terminal answers `ENOTTY`. Without this rule a shell
+  in a new session finds the terminal of its parent and stops itself with
+  `SIGTTIN`.
+- `Ctrl+C`, a new window size and a hangup go to every process in the foreground
+  group. The group stays in front when its first process ends.
 
 ## Time
 
 The wall clock starts from the firmware's time in `BOOT_INFO` and moves to an
 RTC module's time if one loads. The kernel log line
 `[clock] wall clock from ...` says which was used.
+
+`Core/Process/ProcessTimers.c` has `setitimer`, `alarm` and `timer_create`. The
+CPU-time clocks of a thread and a process count the time they really ran.
 
 ## Configuration
 
@@ -160,6 +242,7 @@ RTC module's time if one loads. The kernel log line
 |---|---|
 | Serial port | Kernel log, `[app]` launch lines, panics |
 | `/Kernel.log`, `/Kernel.log.old` | The same, on the boot disk |
+| `/Crash.log`, `/Crash.log.old` | Report of a kernel panic, see [Memory and Hardening](Memory_and_Hardening.md) |
 | `/dev/kmsg`, `/dev/applog` | Kernel log and launch log, for programs |
 | `/proc/memdebug`, `/proc/taskdebug` | Reading them prints a memory or task report on the serial port |
 | `Core/Debug/FlightRec.c` | Record of recent events; off unless built with `-DFLIGHT_REC=1` |

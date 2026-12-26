@@ -30,8 +30,74 @@ Paths are under `Userland/` unless they start with another component.
 | `/run/user/<uid>/` | Runtime directory |
 | `/var/System/autologin`, or `autologin.conf` in loginui's `Resource/` | Automatic sign-in; off as shipped |
 
+A deleted user leaves the line `~:-:-` in `.users.db`. The uid is 1000 plus the
+line number, so removing the line would give the files of one user to another.
+
 `API/Source/Session.h` reads the session. Launchers of Linux programs use it to
 set the uid, `HOME` and `XDG_RUNTIME_DIR`.
+
+loginui runs as root. The window manager lowers itself to the signed-in user
+before it does anything else, so everything started from the desktop runs as
+that user. What a user may not do directly goes through loginui, which listens
+on `/run/session.broker` while the session runs (`API/Source/Broker.h`,
+`com.ImplusOS.loginui/BrokerServer.c`):
+
+| Request | Needs the user's password |
+|---|---|
+| Check the password (lock screen), change it, remove another user | Yes |
+| Format or erase a disk, add or remove a partition | Yes |
+| Switch the firewall, open or close a port, switch remote login | Yes |
+| Add a user, save the machine's settings, set the clock | No |
+| Connect or eject a volume | No |
+
+The kernel tells loginui the uid of the caller. After three wrong passwords it
+makes the caller wait. Only loginui can read `.users.db`; other programs get the
+list of users from `/etc/passwd` with `accounts_list()`.
+
+Formatting or checking a volume takes long. loginui then answers when the job is
+done, and the application waits without blocking with `broker_begin_storage()`
+and `broker_poll_storage()`.
+
+Signing out sends every process of the session a terminate signal and shows
+loginui again. There is one session at a time: "switch user" signs the first
+user out.
+
+### Remote login
+
+Settings → Network switches it. The state is the file `/home/.remote-login`,
+which only root can create. `com.ImplusOS.loginui/RemoteLogin.c` starts
+`dropbear` at boot, when it is switched on and after each sign-out, and opens
+port 22 in the firewall.
+
+- Only public keys are accepted, from `~/.ssh/authorized_keys`. Passwords and
+  root are refused.
+- The host key is made at the first connection, in `/etc/dropbear/`.
+- Signing out at the desktop also ends the remote sessions that began while the
+  desktop session was running.
+
+### Settings
+
+`API/Source/Settings.h` reads and writes them. Files are `name=value` lines.
+
+| File | Settings |
+|---|---|
+| `/home/.implusos.conf` | `keyboard`, `timezone`, `display`, `scale`, `language`. The sign-in screen uses them |
+| `~/.config/implusos/desktop.conf` | The same, plus `mode`, `volume`, `muted`, `ime`, `wallpaper`, `lock_after_minutes`, `reduce_motion`. Replaces the machine's values |
+
+A program that changes a setting saves the file and calls
+`settings_announce()`. The window manager reads the file again and sends
+`WM_SETTINGS_CHANGED` to every application.
+
+- **Scale** is a percentage from 100 to 300. Applications keep using the same
+  units; `UI.c` converts them to pixels when it draws and converts mouse
+  positions back. The window manager wraps its pixel sizes in `WM_PX()`
+  (`Theme/WM_Scale.h`). Linux programs get `Xft.dpi` when they start.
+- **Language** is Japanese or English. Japanese is the text in the source, and
+  `TR("...")` looks up the English text in `API/Source/Language.c`. Text without
+  an entry stays Japanese. A static table cannot call `TR()`, so translate it
+  where it is used. Linux programs get `LANGUAGE`.
+- **Time zones** are POSIX rules in `TimeZone.c`, passed to Linux programs as
+  `TZ`.
 
 ## Window manager
 
@@ -42,7 +108,10 @@ set the uid, `HOME` and `XDG_RUNTIME_DIR`.
 | `Core/` | Main loop, state, display |
 | `Compositor/` | Drawing with the CPU, or with the GPU through virgl; damage tracking; wallpaper |
 | `IPC/` | Requests from applications |
-| `UI/` | Desktop, taskbar, Start menu, notifications, Wi-Fi panel |
+| `UI/` | Desktop, taskbar, Start menu, notifications, Wi-Fi, volume and input panels |
+| `IME/` | Japanese input: composition and candidate window |
+| `Lock/` | Lock screen |
+| `Shot/` | Screenshots |
 | `Linux/` | Desktop entries |
 | `Animation/`, `Decoration/`, `Font/`, `Input/`, `SceneGraph/`, `Theme/` | As named |
 
@@ -51,6 +120,39 @@ it changes. Messages are defined in `API/Source/WM_Protocol.h`; use the
 functions in `Window.h`. **loginui compiles several of the window manager's
 source files**, so check both after changing the renderer, fonts, icons or
 theme.
+
+When the scale or the resolution changes, the window manager moves and shrinks
+windows that no longer fit, and corrects the next size an application asks for.
+
+### Shortcuts
+
+| Keys | Action |
+|---|---|
+| Meta | Start menu |
+| Meta+E, Meta+I, Meta+L | Files, settings, lock |
+| Meta+Ctrl+←/→ | Other desktop; with Shift, take the window along |
+| Print, Meta+Shift+S | Screenshot of the screen, of an area. Saved in `~/Pictures` |
+| Meta and +, -, 0 | Magnify the screen, shrink, back to normal |
+| Hankaku/Zenkaku, Alt+` | Japanese input on or off |
+
+The magnifier keeps the point under the pointer in place, so mouse positions
+need no conversion.
+
+### Japanese input
+
+The window manager takes the keys, and draws the composition and the candidates
+next to the text cursor that the application reports with
+`window_set_text_cursor()`. `com.ImplusOS.inputmethod` turns them into requests
+for Mozc's `mozc_emacs_helper`, which is a Linux program and does only the
+conversion. Finished text arrives in the application as a text message, not as
+key presses. X11 and Wayland programs get it through `XSession.c` and the
+Wayland compositor.
+
+### Clipboard
+
+Native programs use `API/Source/Clipboard.h`, which keeps the text in the
+session's runtime directory. `XClipboard.c` and the Wayland compositor copy it to and from
+Linux programs. Only text is supported.
 
 ### Start menu
 
@@ -71,13 +173,30 @@ sets the window size.
 | Application | Purpose |
 |---|---|
 | `com.ImplusOS.windowmanager`, `loginui`, `sysnotif`, `dhcpclient` | System |
-| `com.ImplusOS.filemanager`, `com.ImplusOS.taskmanager` | Native desktop applications |
+| `com.ImplusOS.filemanager`, `com.ImplusOS.taskmanager`, `com.ImplusOS.settings` | Native desktop applications |
+| `com.ImplusOS.inputmethod` | Connects the window manager to Mozc |
 | `com.ImplusOS.waylandcompositor` | Wayland server in a window |
 | `com.ImplusOS.linuxapp` | Starts any Linux X11 program in a window |
 | `com.ImplusOS.gtk3demo` | Starts GTK 3 programs on Wayland |
 | `Terminal`, `BusyBox`, `FastFetch`, `Doom`, `Chromium`, `FireFox`, `Discord`, `Wine` | Launchers for Linux programs |
 | `XdgOpen` | Opens files and links for Linux programs |
 | `Translator` | Runs programs for the other CPU ([Compatibility Layers](Compat_Layers.md)) |
+
+### File manager
+
+- Deleted items go to `~/.local/share/Trash`, in the freedesktop.org layout.
+  Shift+Delete deletes for good, after a question.
+- The last 16 operations can be undone.
+- ZIP files are made and read by a second process, started with
+  `--archive <request file>`. A damaged file cannot take the window down with
+  it. Names may be UTF-8 or Shift_JIS. ZIP64 and encryption are refused.
+- Volumes are listed at the left and connected through the broker.
+- "Connect to a server" mounts a folder over SSH at `/run/user/<uid>/net/<name>`.
+  `FM_Remote.c` checks the address and starts `/usr/bin/remote-tool`
+  (`Vendor/LinuxRuntime/remote-tool.sh`), which runs `sshfs` as the user. The
+  password goes through a pipe, never through an argument or the environment. The
+  key of a new server is stored in `~/.ssh/known_hosts` without asking; a changed
+  key is refused.
 
 ### Writing a native application
 
