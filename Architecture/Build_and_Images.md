@@ -1,0 +1,163 @@
+# Build and Images
+
+The top-level `Makefile` builds everything and drives the components' own
+Makefiles. Run it from the repository root.
+
+## Getting the source
+
+```bash
+git clone --recurse-submodules https://github.com/ImplusOS/ImplusOS.git
+```
+
+`Userland/API` is a submodule inside the `Userland` submodule, so a checkout
+without `--recurse-submodules` needs
+`git submodule update --init --recursive`.
+
+## Toolchain
+
+| Tool | Used for |
+|---|---|
+| GNU Make 3.82 or later | The build. macOS ships 3.81, so use `gmake` from Homebrew |
+| `aarch64-elf-gcc`, `x86_64-elf-gcc` and binutils | Kernel, drivers, userland |
+| `nasm` | x86_64 assembly |
+| EDK2 at `~/edk2` with BaseTools built; `clang` and `lld` | The UEFI programs. Change with `EDK2_DIR`, `EDK2_TOOLCHAIN` (`CLANGDWARF`), `EDK2_TARGET` (`RELEASE`) |
+| `mtools`, `python3` | Disk images |
+| `curl`, `shasum` or `sha256sum` | Fetching Debian packages and applications |
+| QEMU | Running the images |
+
+On macOS:
+
+```bash
+brew install make nasm mtools llvm lld shared-mime-info \
+  aarch64-elf-gcc aarch64-elf-binutils x86_64-elf-gcc x86_64-elf-binutils
+git clone --recurse-submodules https://github.com/tianocore/edk2.git ~/edk2
+make -C ~/edk2/BaseTools
+```
+
+Keep `llvm` and `lld` at matching versions. `shared-mime-info` provides
+`update-mime-database`; without its output GTK programs cannot load icons.
+
+## Targets
+
+`ARCH` is `arm64` (the default) or `x86_64`. Pass it on every command.
+
+| Target | Result |
+|---|---|
+| `all` | Boot programs, kernel, drivers, libraries, applications, init |
+| `kernel` | `Build/$ARCH/Kernel/Kernel_Main.ELF`, and `.ELF.sym` with symbols |
+| `driver_build`, `driver_stage` | Driver modules; the second also copies them to the staging directory |
+| `app_build` | Every `Userland/Application/*` with a Makefile and no `.nobuild` file |
+| `vendor_libs` | FreeType |
+| `linux_runtime_stage` | The Debian runtime under `Build/x86_64/LinuxRuntime/stage` |
+| `edk2_bootloader`, `edk2_bootmanager` | The UEFI programs |
+| `recovery_build` | The installer's init program |
+| `image_livecd` | `Image/ImplusOS-$ARCH-LiveCD.img` |
+| `image` | `Image/ImplusOS-$ARCH-InstallMedia.img` |
+| `verify_image` | Checks the image's GPT and FAT32 |
+| `run_uefi_disk`, `run_uefi_usb` | Boots the LiveCD image in QEMU as a disk or a USB stick |
+| `run_bios_cdrom` | Boots it through SeaBIOS (x86_64 only) |
+| `clean` | Deletes `Build/` **and `Image/`**, including data saved in an image |
+
+## Variables
+
+| Variable | Default | Effect |
+|---|---|---|
+| `IMAGE_REBUILD` | unset | `1` builds the image from scratch instead of updating it |
+| `IMAGE_FREE_MB` | 8192 (arm64), 4096 (x86_64) | Free space left on the image; the file is sparse |
+| `LINUX_RUNTIME_TRANSLATED` | `1` | `0` leaves the x86_64 Linux runtime out of arm64 images |
+| `STEAM` | `1` on arm64 | Whether Steam's installer is fetched and shipped |
+| `AUTOSTART` | empty | Programs init starts at boot, for test images |
+| `EXTRA_KERNEL_CFLAGS` | empty | For example `-DOS_CONFIG_KPTI=2` |
+| `CI` | unset | `1` turns kernel warnings into errors |
+| `QEMU_GPU` | see below | `virgl` gives the guest a 3D GPU |
+| `QEMU_BOOT_IMAGE` | the LiveCD image | Image to boot |
+| `QEMU_BOOT_SNAPSHOT` | `0` | `1` discards what the guest writes |
+| `QEMU_DATA_DISK` | empty | A raw image attached as a second disk (NVMe on arm64, SATA on x86_64) |
+| `QEMU_SMP`, `QEMU_ACCEL`, `QEMU_EXTRA` | 6, by host, empty | Passed to QEMU |
+
+Make does not track flags. After changing `Kernel/Source/Config/Arch.mk` or
+`EXTRA_KERNEL_CFLAGS`, delete `Build/$ARCH/Kernel` first.
+
+## Build output
+
+| Path | Contents |
+|---|---|
+| `Build/$ARCH/Loader/BOOT{AA64,X64}.EFI` | UEFI loader |
+| `Build/$ARCH/BootManager/BOOTMANAGER.EFI` | UEFI boot manager |
+| `Build/x86_64/BIOS/*.BIN` | BIOS stage 1, stage 2 and boot manager |
+| `Build/Modules/$ARCH/<name>/<name>.ELF` | Driver modules |
+| `Build/$ARCH/Userland/<app>/` | Each application and its resources |
+| `Build/$ARCH/IMAGE_ROOT/` | The tree the last image was made from |
+| `Build/$ARCH/InstallPayload/` | What the installer writes |
+
+## The boot image
+
+`Tools/fat_image.py` makes a GPT disk with one FAT32 EFI System Partition at
+sector 2048. It needs no root access and no loop devices.
+
+```
+/EFI/BOOT/        BOOTAA64.EFI or BOOTX64.EFI, BOOTMANAGER.EFI
+/BootManager/     Boot logo and font
+/Kernel/          Kernel_Main.ELF
+/Kernel/Driver/   Modules loaded at every boot, DriverDB.txt, Firmware/
+/Kernel/Driver/OnDemand/   Modules loaded when their device appears
+/Userland/        Userland.ELF (init) and one directory per application
+/bin/ /etc/ /usr/ /lib64/  Shell, configuration, Linux runtime
+/home/            Created by the running system
+```
+
+- **The image is the system's writable root.** Accounts, files in `/home` and
+  `/Kernel.log` are stored in it. Do not share an image that has been used:
+  it may hold personal data and logins.
+- **An existing image is updated in place.** Only changed files are copied, and
+  files that left the tree are removed. User data stays.
+- **FAT32 limits apply.** The tool refuses names that differ only by case,
+  non-ASCII names and files of 4 GiB or more.
+- **x86_64 images also boot from a legacy BIOS.** The boot code is stored
+  between the GPT and the partition.
+
+### LiveCD and install media
+
+The LiveCD holds the complete system. The install media holds the kernel, the
+drivers and the installer (`RecoveryEnvironment/`), which writes
+`/Recovery/ImplusOS-install.img` to a disk block by block. Two limits:
+
+- An installed disk is a bare FAT32 volume with no GPT, so it does not boot
+  from a legacy BIOS.
+- On arm64 the install image leaves out `/usr` and `/lib64`, so the installed
+  system has no Linux runtime. The LiveCD has it.
+
+## External programs
+
+Large third-party programs are not in the repository.
+
+| Program | Where it comes from |
+|---|---|
+| Debian packages | Fetched by `Vendor/LinuxRuntime/fetch.sh` from the versions in `packages.lock` |
+| PuTTY, Steam installer | Fetched by `Userland/Application/Wine/Makefile` during the build |
+| Firefox, Discord | `make -C Userland/Application/FireFox fetch`, `make -C Userland/Application/Discord fetch` |
+| Chromium | Put an x86_64 Linux build in `Userland/Application/Chromium/Resource/` |
+| BusyBox | Put a static binary at `Userland/Application/BusyBox/Resource/busybox` |
+| Doom | `Userland/Application/Doom/Resource/`; the build tries to fetch the shareware WAD |
+
+If Firefox, Chromium or Doom changes, run
+`make -C Vendor/LinuxRuntime resolve` to recompute the libraries they need.
+
+## Running in QEMU
+
+```bash
+gmake image_livecd ARCH=arm64
+gmake run_uefi_disk ARCH=arm64
+```
+
+The machine has 8 GiB of RAM, USB input, VirtIO networking and HDA audio. The
+kernel log goes to the terminal.
+
+- **arm64 on macOS** needs a QEMU with virgl. The Makefile takes its firmware
+  from `/opt/homebrew/opt/qemu-virgl` (the `qemu-virgl` formula of a
+  third-party tap, such as `milesbuckton/qemu-virgl`). It runs under HVF.
+- **x86_64** uses `OVMF_CODE_4M.fd` in the repository root if it is there, and
+  Homebrew's EDK2 firmware otherwise. On an Apple silicon Mac it is emulated
+  and slow.
+- **Linux hosts** use KVM, which needs a guest of the host's own CPU type.
+  Override `QEMU_ACCEL` for the other one.

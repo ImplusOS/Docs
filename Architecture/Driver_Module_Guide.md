@@ -1,0 +1,171 @@
+# Driver Module Guide
+
+Drivers are position-independent ELF shared objects that the kernel loads.
+They do not link against the kernel: each receives a table of kernel functions
+and returns a description of itself. Paths are under `Kernel/Source/Drivers/`.
+
+```
+driver_module_init(const driver_binary_t *kernel_api)
+        └─► returns const driver_module_descriptor_t *   (NULL: not usable here)
+```
+
+The ABI is in `Module/DriverBinary.h`, version 2.8. The major version changes
+when existing modules stop working, the minor version when something is added.
+
+## Resident code
+
+`Module/` is compiled into the kernel:
+
+| File | Role |
+|---|---|
+| `DriverModule.c` | Loads modules, orders them, provides `driver_binary_t` |
+| `BusRegistry.c`, `DriverDB.c` | Match devices to modules, load modules on demand |
+| `DeviceRegistry.c`, `DriverManager.c` | List of active drivers, found by class or name |
+| `BlockManager.c`, `DisplayManager.c`, `NicManager.c`, `InputManager.c`, `AudioManager.c` | One manager for each class |
+| `DriverSelect.c` | Chooses the display driver |
+| `FS_VFS_Bridge.c` | Mounts filesystem modules |
+| `InterruptManager.c` | Interrupts and MSI-X for modules |
+| `PlatformBuiltinDrivers.c`, `NetworkBuiltinDrivers.c` | Register built-in parts (ACPI, timer, protocols) in the same list |
+
+## Modules
+
+| Module | Class | Priority |
+|---|---|---|
+| `Serial_Driver` | Serial | 5 |
+| `PCI_Driver` | PCI | 10 |
+| `VirtIO_Driver` (GPU) | Display | 20 |
+| `USB_Driver` (OHCI, UHCI, EHCI, XHCI, HID, mass storage) | USB | 30 |
+| `VirtIOBlk_Driver`, `NVMe_Driver`, `AHCI_Driver`, `ATA_Driver` | Block | 40, 41, 42, 43 |
+| `PS2_Driver` | Input | 40 |
+| `VirtIOSound_Driver`, `HDA_Driver`, `AC97_Driver` | Audio | 43, 44, 45 |
+| `VirtIONet_Driver` | NIC | 50 |
+| `WiFi_Driver` (PCI, experimental), `AIC8800_Driver` (USB, on demand) | NIC | 55 |
+| `IntelGen9_Display_Driver` | Display | 60 |
+| `ImplusOS_Generic_Display_Driver` | Display | 90 |
+| `UDF_Driver`, `FAT32_Driver`, `ISO9660_Driver`, `ExtFS_Driver` | Filesystem | 99, 100, 100, 110 |
+| `CMOS_RTC_Driver` | RTC | 100 |
+
+## How a module is started
+
+1. **Preloaded.** The boot manager loads every module in `/Kernel/Driver/`, at
+   most 32. The kernel cannot read a disk without them.
+2. **Prepared.** The kernel maps each module, calls `driver_module_init()` and
+   checks the descriptor's magic and version.
+3. **Activated** in order of `load_priority`, lowest first, after the modules
+   named in `deps`. Boot-critical classes start in phase 9, NIC and audio in
+   phase 18 ([Boot Sequence](Boot_Sequence.md#4-kernel-phases)).
+
+`driver_module_init()` should only save the kernel table, check that what it
+needs is there, and return the descriptor. Return `NULL` if the module cannot
+work on this machine, as `CMOS_RTC_Driver` does on arm64. Every module is built
+for both CPUs.
+
+A display driver is chosen by trying each one in priority order: the first whose
+`probe()` and `init()` succeed is used. The generic framebuffer driver has the
+highest number because it always works.
+
+### Modules loaded on demand
+
+For devices that are rarely present:
+
+1. List the module in `Manifest/OnDemand.txt`. The build puts it in
+   `/Kernel/Driver/OnDemand/`, which the boot manager does not read.
+2. Map its device IDs to it in `Manifest/DriverDB.txt`:
+   `usb:vid=A69C=AIC8800_Driver.ELF`, optionally with `,pid=....`
+3. Give the descriptor `bus_matches` and a `probe()`.
+
+When a bus reports a device, `BusRegistry` first offers it to loaded modules
+whose `bus_matches` fit. If none takes it, it looks in the database, loads the
+module and offers the device again. Devices found before the filesystem is
+mounted are remembered and retried.
+
+## Writing a driver
+
+Create `Drivers/<Class>/<Name>/` with a `Makefile`:
+
+```make
+DRIVER_NAME := Example_Driver
+
+include ../../Module.mk
+```
+
+The build finds the directory by itself, compiles every `.c` file in it and
+produces `Example_Driver.ELF`. A small block driver has this shape:
+
+```c
+#include "Drivers/Module/DriverBinary.h"
+
+static const driver_binary_t *g_api;
+
+static const driver_storage_t g_storage = {
+    .name = "Example",
+    .priority = 50u,
+    .init = example_init,
+    .is_ready = example_is_ready,
+    .get_device_count = example_device_count,
+    .get_info = example_get_info,
+    .read_blocks = example_read,
+    .write_blocks = example_write,
+    .flush = example_flush,
+};
+
+static void example_shutdown(void)
+{
+    g_api = NULL;
+}
+
+static const driver_module_descriptor_t g_module = {
+    .magic = DRIVER_DESCRIPTOR_MAGIC,
+    .version = DRIVER_DESCRIPTOR_VERSION,
+    .kind = DEVICE_TYPE_BLOCK,
+    .load_priority = 46u,
+    .deps = { "PCI_Driver.ELF", NULL },
+    .driver_api = &g_storage,
+    .shutdown = example_shutdown,
+};
+
+const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
+{
+    if (api == NULL || api->version_major != DRIVER_API_VERSION_MAJOR ||
+        api->pci.get_device == NULL || api->dma_alloc == NULL) {
+        return NULL;
+    }
+    g_api = api;
+    return &g_module;
+}
+```
+
+`driver_api` points to the structure for the class: `driver_storage_t`,
+`driver_display_t`, `driver_nic_t`, `driver_input_t`, `driver_audio_t`,
+`driver_serial_t`, `driver_rtc_t`, or `fs_module_ops_t` for a filesystem.
+
+### Kernel functions a module can use
+
+| Group in `driver_binary_t` | Contents |
+|---|---|
+| `timer` | Sleep, ticks, monotonic and real time |
+| `mem` | Heap, DMA memory, `virt_to_phys`, `memcpy`, `memset` |
+| `hw` | PCI configuration, device memory (`map_mmio_range`, write-combining variant) |
+| `pci` | Device list, BARs, capabilities, bus mastering, MSI-X, interrupts |
+| `event` | Wait for an interrupt handler with a timeout |
+| `disk` | Raw sectors by disk number, for filesystems |
+| `fs` | Read files, for example firmware |
+| `bus` | Report devices found on a bus |
+| `hal`, `io`, `system`, `dbg` | CPU operations, port I/O, CPU count, serial log |
+
+The ungrouped fields repeat some of these for older modules.
+
+### Rules
+
+- **Everything goes through the table.** An undefined symbol makes the module
+  fail to load.
+- **Test for `NULL`** before using a function added in a later minor version.
+- **Use `Interfaces/MMIO.h`** for device registers. Plain `volatile` accesses
+  can crash under HVF on arm64.
+- **Give devices physical addresses** from `dma_alloc()` or `virt_to_phys()`,
+  never the address of a static object.
+- **Sizes**: a module file may be 2 MiB and its memory image 4 MiB. Put larger
+  data in `Drivers/Firmware/<Name>/` and read it with `fs`.
+- **Limits**: 32 preloaded modules, 64 loaded in all.
+- **Adding to the ABI**: append to the structure and raise the minor version.
+  Rebuild every module if you change the layout.
