@@ -32,12 +32,19 @@ it the program to run.
 
 | File in `Compat/Linux/` | Contents |
 |---|---|
-| `Syscall_LinuxCompat.c` | The implementation, in x86_64 numbers and structures |
-| `arm64/Syscall_LinuxArm64.c` | Converts AArch64 calls and structures |
+| `Syscall_LinuxCompat.c` | The shared implementation, in x86_64 numbers and structures. Built for both CPUs |
+| `X64/Syscall_LinuxX64.c` | What only x86_64 needs: the entry from `syscall`, register frame access, thread creation, `arch_prctl` |
+| `arm64/Syscall_LinuxArm64.c` | Converts AArch64 calls and structures; register frame access on arm64 |
 | `i386/Syscall_LinuxI386.c` | Converts `int 0x80` calls and 32-bit structures |
 | `Linux_FdTable.c` | Per-process descriptor numbers |
 | `Linux_NetIf.c` | Interface queries and netlink |
 | `SysvShm.c` | System V shared memory |
+
+Each directory holds one front end. It fills in a `linux_call_t`, calls
+`linux_syscall_core()`, and writes the result to the register frame unless the
+core asked for a restart. The core touches the frame only through the
+`linux_frame_*` functions in `Linux_CompatCore.h`, which the X64 directory
+implements for x86_64 kernels (i386 included) and the arm64 directory for arm64.
 
 `uname` reports release `6.1.0-implus`.
 

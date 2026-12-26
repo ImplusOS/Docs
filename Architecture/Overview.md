@@ -85,8 +85,8 @@ These explain most of the structure.
    userland program, the PC clock chip is a module, and the virtio-gpu DRM
    commands are in the virtio-gpu driver.
 3. **One Linux implementation.** `Compat/Linux/Syscall_LinuxCompat.c`
-   implements Linux in the x86_64 numbering. The i386 and arm64 layers
-   translate into it.
+   implements Linux in the x86_64 numbering. The `X64` front end passes calls
+   straight to it; the i386 and arm64 ones translate into it.
 4. **Programs are listed by desktop entries.** The Start menu is built from
    freedesktop.org `.desktop` files, both ours and those in Debian packages.
 5. **The boot disk is an ordinary FAT32 disk.** The image is a GPT disk with
