@@ -108,6 +108,8 @@ made unique, or `disk<N>p<M>`.
   writing is refused while a mounted volume overlaps it, and mounting is refused
   while a writer has it open (`EBUSY`). The raw disk system calls follow the same
   rule.
+- **Owners.** FAT and exFAT store none, so loginui gives such volumes to the
+  signed-in user, within a second of mounting (`storage_give_volumes()`).
 - **Read-only volumes** answer `EROFS` to every change (`vfs_refusal()`).
 - **System calls.** `SYSCALL_VOLUME_LIST` is open to everybody.
   `SYSCALL_VOLUME_CONTROL` is for root, so applications ask loginui through the
@@ -144,12 +146,48 @@ hold LVM; up to three layers are followed.
 - A member cannot be written through its block node while anything on top of it is
   mounted, and the other way round.
 
+### Encrypted disks (LUKS)
+
+An opened LUKS volume is a mapped disk as well, with one range and a key.
+`MappedDisk.c` encrypts and decrypts in `mapped_disk_io()`, so filesystems, LVM
+inside the volume and the tools below need nothing special.
+
+- **Format.** LUKS1 and LUKS2 with `aes-xts-plain64`, 128 or 256 bits, and units
+  of 512 to 4096 bytes. Other ciphers, integrity tags, several segments and a
+  re-encryption that has not finished are refused by `volume-tool`, not guessed.
+- **Who does what.** The kernel knows neither the header nor the passphrase.
+  loginui runs `volume-tool unlock`, which lets `cryptsetup` find the volume key,
+  and gives the key to `VOLUME_CONTROL_UNLOCK`. Passphrase and key go through
+  pipes only, never through an argument, the environment, a file or the log.
+- **Closing.** `VOLUME_CONTROL_LOCK` takes the encrypted volume or any volume
+  inside it, refuses while something inside is mounted (`EBUSY`), and wipes the
+  key once the last read or write has finished. Ejecting the last volume inside
+  closes the disk. `VOLUME_CONTROL_ENCLOSING` answers which encrypted volume
+  another one lies in.
+- **AES.** `Core/Crypto/AES_XTS.c` holds the mode, `Arch/*/CPU/AES.c` the CPU's
+  instructions. These save and restore the few vector registers they use, because
+  the kernel is built without them. A CPU without AES instructions uses a table,
+  which is 60 to 90 times slower and could leak the key through cache timing to a
+  program on the same machine.
+- A write smaller than the encryption unit reads the unit first. Such writes to
+  one disk take turns.
+- The key stays in kernel memory while the disk is open, also behind the lock
+  screen.
+- `VOLUME_FLAG_ENCRYPTED` marks volumes inside. The file manager deletes their
+  files for good, because the trash is outside.
+
+"Encrypted ext4" in the settings is LUKS2 with the defaults of `cryptsetup`. The
+key derivation then takes up to 1 GiB of memory, or half of what the machine
+has; a computer with less cannot open the disk. The disk ImplusOS itself starts
+from cannot be encrypted: the boot loader has no support for it.
+
 ### Volumes the kernel has no driver for
 
 `VolumeForeign.c` recognises NTFS, Btrfs, XFS, APFS, HFS+ and F2FS by their
 signatures. loginui runs `/usr/bin/volume-tool`
 (`Vendor/LinuxRuntime/volume-tool.sh`), which mounts them through FUSE with
-programs from Debian. BitLocker and LUKS volumes are only named.
+programs from Debian. BitLocker volumes are only
+named.
 
 | | Read | Write | Format | Check |
 |---|---|---|---|---|

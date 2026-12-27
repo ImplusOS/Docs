@@ -48,13 +48,13 @@ on `/run/session.broker` while the session runs (`API/Source/Broker.h`,
 | Format or erase a disk, add or remove a partition | Yes |
 | Switch the firewall, open or close a port, switch remote login | Yes |
 | Add a user, save the machine's settings, set the clock | No |
-| Connect or eject a volume | No |
+| Connect or eject a volume, open an encrypted one with its passphrase | No |
 
 The kernel tells loginui the uid of the caller. After three wrong passwords it
 makes the caller wait. Only loginui can read `.users.db`; other programs get the
 list of users from `/etc/passwd` with `accounts_list()`.
 
-Formatting or checking a volume takes long. loginui then answers when the job is
+Formatting, checking or unlocking a volume takes long. loginui then answers when the job is
 done, and the application waits without blocking with `broker_begin_storage()`
 and `broker_poll_storage()`.
 
@@ -231,8 +231,8 @@ sets the window size.
   `gocryptfs.conf` asks for the password when opened and is mounted under
   `net/` like a server, by the same tool; `net/.vault/<name>` holds its origin.
   The eject button locks it.
-- Items in a connected or encrypted folder are deleted for good, after a
-  question. The trash is in the home folder, so moving them there would leave a
+- Items on an encrypted disk, in an encrypted folder or on a server are deleted
+  for good, after a question. The trash is in the home folder, so moving them there would leave a
   readable copy outside.
 - Native applications do not follow symbolic links, so a connected folder must
   be a mount and not a link.

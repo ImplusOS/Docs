@@ -66,7 +66,7 @@ Source code is under a `Source/` directory in each component.
 | `Kernel/Source/...` | Contents |
 |---|---|
 | `Core/Kernel.c` | `kernel_main()` and the boot phases |
-| `Core/` | ELF loader, processes, system calls, VFS, memory sharing, DRM, ALSA, TTY, sync |
+| `Core/` | ELF loader, processes, system calls, VFS, memory sharing, DRM, ALSA, TTY, sync, disk encryption |
 | `Arch/{x86_64,arm64}/` | CPU tables, exceptions, MMU, SMP, timers, linker scripts |
 | `Compat/` | Foreign system-call ABIs |
 | `MemoryManagement/` | Page allocator, kernel heap, DMA memory, kernel image addresses |

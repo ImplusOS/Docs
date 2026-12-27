@@ -139,7 +139,8 @@ the image with the tree and fails the build if a file is missing.
 
 `Vendor/LinuxRuntime/stage-storage.sh` adds the packages in
 `packages.storage.lock` to the runtime: `ntfs-3g`, `e2fsprogs`, `grub-mount`,
-`fsapfsmount`, `btrfs-progs`, `xfsprogs`, `sshfs`, `smbnetfs`, `gocryptfs`, the OpenSSH client,
+`fsapfsmount`, `btrfs-progs`, `xfsprogs`, `sshfs`, `smbnetfs`, `gocryptfs`,
+`cryptsetup`, the OpenSSH client,
 `dropbear` and `bubblewrap`, with our scripts `volume-tool`, `remote-tool` and
 `sandbox`.
 
