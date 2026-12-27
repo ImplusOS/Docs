@@ -124,7 +124,10 @@ A program that changes a setting saves the file and calls
 - **Scale** is a percentage from 100 to 300. Applications keep using the same
   units; `UI.c` converts them to pixels when it draws and converts mouse
   positions back. The window manager wraps its pixel sizes in `WM_PX()`
-  (`Theme/WM_Scale.h`). Linux programs get `Xft.dpi` when they start.
+  (`Theme/WM_Scale.h`). Linux programs follow a change while they run:
+  `XSettings.c` publishes `Xft/DPI` to X programs (Firefox, Chromium, GTK), and
+  the Wayland compositor announces a new output scale. A program that reads only
+  `Xft.dpi` changes at its next start.
 - **Language** is Japanese or English. Japanese is the text in the source, and
   `TR("...")` looks up the English text in `API/Source/Language.c`. Text without
   an entry stays Japanese. A static table cannot call `TR()`, so translate it

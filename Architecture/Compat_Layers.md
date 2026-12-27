@@ -173,7 +173,10 @@ environment profiles, `Userland/RootFS/etc` or our own desktop entries.
 
 - **X11**: each X program started from the desktop gets its own Xorg server,
   whose screen is shown in a window (`Userland/API/Source/XSession.c`).
-- **Wayland**: `com.ImplusOS.waylandcompositor` serves Wayland programs.
+- **Wayland**: `com.ImplusOS.waylandcompositor` serves Wayland programs. Its
+  coordinates are the clients' units; `to_panel()` and `from_panel()` convert to
+  pixels. Clients draw at the next whole scale, and the compositor scales the
+  picture down for the steps between.
 - **3D**: Mesa uses `/dev/dri` with virgl when QEMU provides it, and llvmpipe
   otherwise.
 - **Sound**: ALSA programs use `/dev/snd`.
