@@ -40,7 +40,7 @@ cannot access. Some programs need low addresses, so each CPU has windows there
 | CPU | Window | For |
 |---|---|---|
 | x86_64 | 0x08000000, 256 MiB | Linux i386 programs |
-| x86_64 | 0x00200000 – 0x00800000 | Programs linked at a fixed low address |
+| x86_64 | 0x00200000 – up to 0x08000000 | Programs linked at a fixed low address |
 | x86_64 | 0x7FFE0000, 128 KiB | Wine |
 | arm64 | 0x00010000 – 0x08000000 | Windows programs without relocations |
 | arm64 | Free part of 0x10000000 – 0x3EFF0000 | 32-bit Windows programs, in unused PCI space |
@@ -49,6 +49,13 @@ cannot access. Some programs need low addresses, so each CPU has windows there
 
 RAM in a window is not wasted. It goes to a pool from which only user pages are
 allocated.
+
+The x86_64 window for programs at a fixed address always reaches 0x00800000. The
+part above it takes at most 1/16 of the RAM and ends before the first page the
+kernel could use itself. Firmware boot memory is no obstacle, because it is
+given back later and then joins the pool, and neither is ACPI NVS memory, which
+the kernel never touches (OVMF puts some at 0x00800000). A program that does not
+fit fails to start with "paging map failed" in the serial log.
 
 Every start of a 64-bit program moves its regions by a random distance:
 
@@ -133,6 +140,122 @@ accesses and logs them as `[vma] no mapping`.
 - **Shared file mappings** (`SharedFile.c`): writable `MAP_SHARED` mappings of
   one file use the same pages. `read()` and `write()` see them.
 - **Shared memory** (`SharedMemory.c`): window buffers, memfds.
+
+## Swap
+
+`Core/Memory/Swap.c` keeps pages that have not been used for a while as
+compressed data in RAM. Nothing is written to a disk: the images are small, and
+the user's files are not encrypted. A page of zeros takes no space at all.
+
+**What is stored.** A small LZ4-like compressor makes one or two parts of each
+page, together at most 3072 bytes. Parts live in pool pages that are cut into
+chunks of one of 12 sizes. A page that does not shrink enough stays where it is
+and its entry is marked, so that it is not tried again until it is used.
+
+**The page table entry** of a stored page is not present. It keeps the
+protection bits, has the software bit `SWAPPED`, and holds the slot number where
+the frame was. x86_64 stores the number inverted, so that a processor with the
+L1TF fault finds no real address there. `fork` copies the entry and counts the
+slot once more; `munmap` gives the slot back.
+
+**Which page goes.** A hand goes round each address space. It clears the
+*accessed* bit of a page the first time and takes the page the second time. On
+arm64 the kernel sets that bit itself in the access-flag fault. Only pages with
+one owner are taken. File pages from the page cache that no process maps are
+dropped before anything is compressed. A page of the cache that a process maps
+but has not used for a round loses its mapping, so the cache can drop it; the
+next use reads the file again.
+
+**When it does not help.** A pass that frees almost nothing is followed by a
+pause of four times its own length (5 ms to 1 s). Without the pause, a program
+full of data that cannot be compressed would search all its page tables again
+for each page it touches.
+
+**The reserve.** Compressing a page needs a place for the result, and when the
+RAM is full there is none. The swap therefore keeps 64 frames of its own. It uses
+them only when the allocator is empty, and refills them from the pages it has just
+evicted. `swap_store()` tells `SWAP_NONE` (the page does not compress, so leave it
+alone) from `SWAP_NO_ROOM` (end this pass, free what it gained, and go on). If the
+two were mixed up, a short lack of frames would mark ordinary pages as
+incompressible.
+
+**When.** Eviction starts when fewer pages are free than 1/32 of the RAM (4 MiB
+to 64 MiB).
+
+| Function | Called from | May take pages of |
+|---|---|---|
+| `swap_balance()` | Entry of a system call, a page fault from user mode | Everyone |
+| `swap_make_room()` | Calls that will need much memory at once, such as `read` | Everyone |
+| `swap_rescue()` | A page fault inside the kernel | Other processes |
+
+A page may only be taken while no processor uses the address space, because the
+kernel follows user addresses without taking a lock. `process_swap_claim()`
+finds a process whose threads are all off the processors and holds them there,
+in the same way as `fork` does. If there is none, `process_swap_claim_own()`
+stops the other threads of the caller. A processor that waits for the evictor
+counts as stopped. An exited thread that nobody has joined does too.
+
+`/proc/meminfo`, `/proc/swaps`, `/proc/vmstat` and `VmSwap` in
+`/proc/<pid>/status` show the numbers. Limits:
+
+- Pages that parent and child still share after `fork` stay in RAM.
+- Memory shared through `memfd`, a shared file mapping or DRM stays in RAM.
+- A program with threads that compute all the time is stopped for a moment for
+  each batch of 64 pages.
+
+### Contiguous memory
+
+The kernel needs some blocks that are contiguous in physical memory: stacks of
+128 KiB, heap growth, and screen buffers of several MiB. After hours of use there
+is free memory but no free block of that size.
+
+- **Keeping the two kinds apart.** `alloc_page()` and `alloc_contiguous_pages()`
+  search from the bottom of the RAM. `alloc_movable_pages()` searches from the
+  top; the page cache and `alloc_user_page()` use it. It returns the longest run
+  it finds near the top instead of failing. Use it only for frames that
+  `swap_visit_movable()` can reach.
+- **Compaction.** `memory_compact_alloc()` in `Core/Memory/Compact.c` picks the
+  block that needs the fewest copies and moves the pages in it: private pages,
+  pages shared after `fork`, page-cache pages, and pages of compressed data. Each
+  mapping of a shared page is changed in the same walk. The block is given up if
+  one page is still held by something the walk does not know. That page is
+  avoided in the next try, up to 6 tries.
+- Compaction holds the same claim as eviction, so nobody uses an address space
+  while its pages move.
+
+The kernel heap, kernel stacks and DRM buffers use it when the normal
+allocation fails. `compact_stall`, `compact_fail` and `compact_success` in
+`/proc/vmstat` count the calls.
+
+### When memory runs out
+
+If a page fault from user mode finds no page, and enough eviction passes to go
+round all of the RAM three times free less than half a batch,
+`process_free_memory_by_kill()` ends one process with `SIGKILL`. It takes the
+one with the most private and compressed memory, never PID 1. The faulting
+process tries again until the memory is back. If the victim is not gone after 3
+seconds, the next one is chosen.
+
+Some RAM can hold only pages of programs, because it lies at addresses that are
+also windows for old executables (`UserWindows.c`). The kernel cannot use it for
+page tables or its heap. Memory therefore counts as short already when the rest
+is nearly used up (`pages_for_everyone()` in `Swap.c`), and then only pages
+outside these windows are compressed.
+
+Two cases must not end a process:
+
+- Another CPU has freed memory between the failed allocation and this call. The
+  fault is tried again, for up to 500 ms at the same address.
+- A process that has already ended still holds its pages, because they are given
+  back in pieces (`teardown_pending`). The call waits for that, up to 3 seconds.
+
+`/proc/<pid>/oom_score_adj` (-1000 to 1000) moves the choice as in Linux: each
+point counts as 1/1000 of the RAM, and -1000 protects the process. Children
+inherit it. Lowering it needs `CAP_SYS_RESOURCE`. Chromium uses it so that a tab
+ends before the browser. `/proc/<pid>/oom_score` shows the result.
+
+A page fault inside the kernel cannot wait for that, because the kernel may hold
+a lock. The system call returns `EFAULT` or `ENOMEM` instead.
 
 ## KASLR
 

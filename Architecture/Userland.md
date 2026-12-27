@@ -150,9 +150,31 @@ Wayland compositor.
 
 ### Clipboard
 
-Native programs use `API/Source/Clipboard.h`, which keeps the text in the
-session's runtime directory. `XClipboard.c` and the Wayland compositor copy it to and from
-Linux programs. Only text is supported.
+Native programs use `API/Source/Clipboard.h`, which keeps the contents in the
+session's runtime directory. They are a text, a PNG picture, or both: Firefox
+gives the address together with a copied picture. `XClipboard.c` and the Wayland
+compositor copy them to and from Linux programs, up to 32 MiB each. Other formats
+(HTML, JPEG, files) stay between the Linux programs of one display server.
+
+Drag and drop works between Wayland programs. The Wayland compositor passes the
+types, the chosen action and the data pipe between the two and draws the picture
+of the source under the pointer. Nothing is dragged between Wayland, X11 and
+native windows. Every Wayland client counts the objects the server makes for it
+from `0xFF000000` without gaps, so offers are numbered per client; a gap ends
+the client with "Invalid argument".
+
+A screenshot is copied too. In the file manager, pasting a picture makes a file.
+The list of copied files is kept apart (`files.clipboard`) and only the file
+manager knows it; whichever came last, files or picture, replaces the other.
+
+### Sticky keys
+
+`Input/WM_StickyKeys.c` sits between the keyboard and the rest of the window
+manager. When Ctrl, Shift, Alt or Meta is tapped, it holds back the release until
+the next key or click, so every program, X11 and Wayland ones too, sees an
+ordinary key combination. A second tap keeps the key until a third; for Meta the
+second tap opens the start menu. A key that is held shows in a pill above the
+taskbar. The login screen does not have this.
 
 ### Start menu
 
@@ -191,12 +213,47 @@ sets the window size.
   `--archive <request file>`. A damaged file cannot take the window down with
   it. Names may be UTF-8 or Shift_JIS. ZIP64 and encryption are refused.
 - Volumes are listed at the left and connected through the broker.
-- "Connect to a server" mounts a folder over SSH at `/run/user/<uid>/net/<name>`.
+- "Connect to a server" mounts a folder at `/run/user/<uid>/net/<name>`.
   `FM_Remote.c` checks the address and starts `/usr/bin/remote-tool`
-  (`Vendor/LinuxRuntime/remote-tool.sh`), which runs `sshfs` as the user. The
-  password goes through a pipe, never through an argument or the environment. The
-  key of a new server is stored in `~/.ssh/known_hosts` without asking; a changed
-  key is refused.
+  (`Vendor/LinuxRuntime/remote-tool.sh`) as the user. The password goes through a
+  pipe, never through an argument or the environment.
+  - `sftp://` runs `sshfs`. The key of a new server is stored in
+    `~/.ssh/known_hosts` without asking; a changed key is refused.
+  - `smb://` runs `smbnetfs`, which shows the whole server. It hides errors at
+    the top of a share, so the tool first mounts once with a log and reads the
+    server's answer there; a wrong password must not look like an empty folder.
+    `net/.smb/<name>/` holds the settings while connected. The file with the
+    password exists only until the second mount is ready. `folder` in it names
+    the folder to open. The port is always 445, and names are looked up only
+    with DNS.
+- An encrypted folder is a `gocryptfs` directory: contents and names are
+  encrypted, sizes and the number of files are not. Any folder with a
+  `gocryptfs.conf` asks for the password when opened and is mounted under
+  `net/` like a server, by the same tool; `net/.vault/<name>` holds its origin.
+  The eject button locks it.
+- Items in a connected or encrypted folder are deleted for good, after a
+  question. The trash is in the home folder, so moving them there would leave a
+  readable copy outside.
+- Native applications do not follow symbolic links, so a connected folder must
+  be a mount and not a link.
+- "アドレスからダウンロード…" saves a file from an `https://` or `http://`
+  address. Like ZIP, it runs in a second process, so a slow or hostile server
+  cannot stop the window.
+
+### HTTPS for native programs
+
+`API/Source/Http.h` fetches an address, `API/Source/Tls.h` puts TLS 1.2 or 1.3 on
+a connected socket. Both are linked only into programs that ask for them: add
+`$(TLS_OBJS)` and `$(TLS_LIBS)` from `AppCommon.mk` as the file manager does.
+
+- The server's certificate and name are always checked against
+  `/etc/ssl/certs/ca-certificates.crt`. There is no switch to turn this off. A
+  wrong clock therefore makes every connection fail.
+- A redirect from `https` to `http` is refused, and so is an answer that ends
+  before its announced length or without the closing message of TLS.
+- Random numbers come from the kernel (`getrandom`).
+- Only IPv4 works, because the C library has no IPv6 sockets.
+- The library is not set up for threads. Use it from one thread per process.
 
 ### Writing a native application
 

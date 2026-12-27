@@ -9,7 +9,8 @@ Programs      I_libc sockets │ Linux programs (Compat/Linux)
 Kernel        Core/Syscall/Syscall_Socket.c
               TCP │ UDP │ ICMP │ IGMP │ ICMPv6
               IPv4 │ IPv6 ── loopback queue
-              ARP │ NDP │ Ethernet
+              Route ── Interface ── Tun (/dev/net/tun)
+              ARP │ NDP │ Ethernet (cards, TAP, bridges)
               Drivers/Module/NicManager.c
 Modules       VirtIONet_Driver │ AIC8800_Driver │ WiFi_Driver
 ```
@@ -29,7 +30,93 @@ delivers queued loopback packets. If another CPU asks meanwhile, the first one
 goes round again. TCP retransmission and IPv4 cleanup run every 60 ticks.
 
 The Ethernet layer passes each frame to ARP, IPv4 or IPv6 through handlers they have
-registered.
+registered. The handler is told which interface the frame came in on. A frame
+addressed to another machine goes to packet sockets and to the bridge, not to
+the protocols.
+
+## Interfaces and routes
+
+`Interface.c` has a table of 16 interfaces.
+
+| Index | Name | What it is |
+|---|---|---|
+| 1 | `lo` | The loopback. It has no entry in the table |
+| 2 | `eth0` | The first network card. A Wi-Fi adapter comes before the others |
+| 3 and up | `eth1`, … | Further cards, up to 8 in all |
+| 3 and up | Chosen by the program | A tunnel or TAP made through `/dev/net/tun`, or a bridge |
+
+**Ethernet interfaces.** A card, a TAP and a bridge are the same thing to the
+protocols: a port in `Ethernet/Ethernet.c`, found by its interface index. ARP
+keeps its entries for each interface apart.
+
+`ethernet_main()` is `eth0`, or the bridge `eth0` belongs to. IPv6, neighbour
+discovery and IGMP work on this interface only.
+
+`Route.c` has up to 256 IPv4 routes, the longest prefix first and then the
+lowest metric. A route has an origin, which decides who removes it:
+
+| Origin | Made by | Goes when |
+|---|---|---|
+| `ROUTE_CONNECTED` | An address on an interface that is up | The address or the interface goes |
+| `ROUTE_CONFIGURED` | `ipv4_set_address()`, so the DHCP client. Metric 100 on the main interface, 100 + index on the others | The next configuration comes |
+| `ROUTE_USER` | A program, through netlink or `SIOCADDRT` | The program removes it, or the interface goes |
+
+`ipv4_find_way()` answers which interface and next hop a packet takes, and
+`ipv4_source_on()` which address it starts from. TCP takes its segment size from
+the MTU of that interface.
+
+**Strict hosts.** A packet is accepted only if its destination is an address of
+the interface it came in on (`ipv4_is_for_interface()`). Linux is less strict.
+Here a machine on the local network cannot reach the address of a tunnel.
+
+**Binding to an interface.** `SO_BINDTODEVICE` and `SO_BINDTOIFINDEX` limit a
+socket to one interface, for sending and for receiving. Two sockets may use the
+same port on different interfaces. VPN programs need this so that their own
+packets do not go into the tunnel.
+
+**Tunnels.** `Tun.c` is `/dev/net/tun`. Opening an interface needs
+`CAP_NET_ADMIN`. The interface exists as long as the descriptor, unless
+`TUNSETPERSIST` was used. Then it stays without a carrier until a program opens
+it again by name (root, or the user set with `TUNSETOWNER`) or `ip link del`
+removes it.
+
+- A packet the program writes is put in a queue (`ipv4_receive_later()`) and
+  handled by the next poll. Reassembly and TCP rely on being called from one
+  place at a time, so a write must not enter the stack directly.
+- Up to 500 packets wait for the program to read them; more are dropped.
+- Writing 0 bytes gives `EINVAL` when the interface is up and `EIO` when it is
+  down. wireguard-go asks for the state this way.
+- The firewall applies to tunnels too.
+
+**TAP.** With `IFF_TAP` the same device carries Ethernet frames of up to 1518
+bytes instead of IP packets. Virtual machines use this.
+
+**Bridges.** `ip link add br0 type bridge` makes one, `ip link set eth1 master
+br0` adds a port. A bridge remembers up to 1024 addresses for 300 seconds
+(`Ethernet/BridgeTable.c`) and sends a frame for an unknown address to every
+port.
+
+- An interface that joins a bridge loses its address and routes.
+- The bridge takes the hardware address of its first card, unless one was set.
+  When `eth0` joins, the DHCP client therefore gets the same lease again, on the
+  bridge.
+- Wi-Fi adapters are refused: an access point does not accept frames from other
+  hardware addresses.
+- There is no spanning tree. Two bridges connected twice make a loop.
+
+**Changing the configuration.** Linux programs use netlink (`RTM_NEWADDR`,
+`RTM_NEWROUTE`, `RTM_SETLINK` and their opposites) or the `SIOCSIF*` calls, both
+in `Compat/Linux/Linux_NetIf.c`. Debian's `ip`, `wg` and `wireguard-go` run
+unchanged. A netlink socket that joined the groups for links or IPv4 addresses
+is told about every change (`interface_set_observer()`); there are no messages
+about routes.
+
+The address and the state of the main interface belong to the DHCP client.
+Changing them answers `EOPNOTSUPP`. On the other cards an address set by hand
+wins: the DHCP client leaves the card alone until the address is removed.
+
+**Not there:** forwarding between interfaces, policy routing (`ip rule`), VLANs,
+and IPv6 on tunnels and on cards other than the main one.
 
 ## IPv4
 
@@ -114,6 +201,12 @@ three duplicate ACKs, selective acknowledgement (SACK), and up to 8 retransmissi
 with back-off. The congestion window follows CUBIC. A listener's queue has the
 length passed to `listen()`.
 
+**Closing.** Closing a socket that still has unread data sends a reset, and so
+does data that arrives for a connection no program holds any more. Otherwise the
+other side would go on sending to nobody. A reset that arrives after the other
+side had finished gives `EPIPE` for a write and end of file for a read; at any
+other time it gives `ECONNRESET`.
+
 ## Sockets
 
 There are 1024 sockets. A socket belongs to every process that holds a
@@ -136,10 +229,9 @@ that way is not restarted after a signal. `SO_LINGER` makes `close()` wait. For
 Linux programs this is `linux_socket_wait()` in `Syscall_LinuxCompat.c`, which
 AF_UNIX sockets share.
 
-Linux programs also get `/proc/net/route`, `/proc/net/tcp`, `/proc/net/tcp6`,
-`/proc/net/if_inet6`, the `SIOCGIF*`
-calls and a read-only `NETLINK_ROUTE` socket (`Compat/Linux/Linux_NetIf.c`).
-They see two interfaces, `lo` and `eth0`.
+Linux programs also get `/proc/net/route`, `/proc/net/dev`, `/proc/net/tcp`,
+`/proc/net/tcp6`, `/proc/net/if_inet6`, the `SIOCGIF*` calls and a
+`NETLINK_ROUTE` socket (`Compat/Linux/Linux_NetIf.c`).
 
 A non-blocking TCP `connect()` always answers `EINPROGRESS`, also when loopback
 has connected already. Linux does the same, and Chromium for Windows (Steam)
@@ -203,18 +295,21 @@ three calls:
 
 | Call | Purpose |
 |---|---|
-| `SYSCALL_NET_GET_LINK` | Link state, MAC address, current address, and a counter that rises each time the link comes up |
-| `SYSCALL_NET_SET_IPV4` | Sets address, mask and gateway |
-| `SYSCALL_UDP_SEND_FROM` | Sends from 0.0.0.0 |
+| `SYSCALL_NET_GET_LINK` | For one card: interface, link state, MAC address, current address, and a counter that rises each time the link comes up or the card joins or leaves a bridge |
+| `SYSCALL_NET_SET_IPV4` | Sets address, mask and gateway of one interface |
+| `SYSCALL_UDP_SEND_FROM` | Sends from 0.0.0.0 through one interface |
+
+It has a separate lease for each card. Replies are told apart by the transaction
+number and the hardware address.
 
 It starts again when the link counter changes, for example after joining a
 Wi-Fi network. It writes:
 
 | File | Contents |
 |---|---|
-| `/etc/resolv.conf` | DNS servers: the one from DHCP, then those from IPv6 router advertisements (`/proc/net/ipv6_dns`) |
+| `/etc/resolv.conf` | DNS servers: those from all leases, the main card first, then those from IPv6 router advertisements (`/proc/net/ipv6_dns`) |
 | `/etc/hosts` | The machine's own name |
-| `/run/dhcp/` | The lease |
+| `/run/dhcp/lease`, `/run/dhcp/<interface>` | The lease of the first card, and of the others |
 
 Until it has an answer, the address is the static one in `Config.h`, which fits
 QEMU's user network.

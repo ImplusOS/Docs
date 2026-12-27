@@ -63,6 +63,18 @@ License files:
 Docs/OSS_License/LICENSEFILE/freetype
 Docs/OSS_License/LICENSEFILE/GPL-2.0
 
+Mbed TLS 4.1.2 (with TF-PSA-Crypto)
+
+Copyright The Mbed TLS Contributors
+
+Licensed under the Apache License 2.0 OR GPL-2.0-or-later (dual).
+See:
+https://www.trustedfirmware.org/projects/mbed-tls/
+
+License files:
+Docs/OSS_License/LICENSEFILE/Apache-2.0
+Docs/OSS_License/LICENSEFILE/GPL-2.0
+
 PuTTY (Windows x86_64 build, putty.exe 0.85, run through Wine)
 
 Copyright (c) 1997-2026 Simon Tatham and the PuTTY contributors.

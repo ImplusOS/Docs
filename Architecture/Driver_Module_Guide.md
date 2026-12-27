@@ -139,6 +139,12 @@ const driver_module_descriptor_t *driver_module_init(const driver_binary_t *api)
 `driver_display_t`, `driver_nic_t`, `driver_input_t`, `driver_audio_t`,
 `driver_serial_t`, `driver_rtc_t`, or `fs_module_ops_t` for a filesystem.
 
+**Network drivers** serve every card they find with one module. `card_count()`
+says how many (leave it out for one), and most functions take the number of the
+card. `set_rx_callback()` gives the callback and `first_card`, the number the
+manager has given to the driver's first card: pass `first_card` + own number
+with each frame.
+
 ### Kernel functions a module can use
 
 | Group in `driver_binary_t` | Contents |

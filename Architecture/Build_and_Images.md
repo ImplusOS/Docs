@@ -47,7 +47,7 @@ Keep `llvm` and `lld` at matching versions. `shared-mime-info` provides
 | `kernel` | `Build/$ARCH/Kernel/Kernel_Main.ELF`, and `.ELF.sym` with symbols |
 | `driver_build`, `driver_stage` | Driver modules; the second also copies them to the staging directory |
 | `app_build` | Every `Userland/Application/*` with a Makefile and no `.nobuild` file |
-| `vendor_libs` | FreeType |
+| `vendor_libs` | FreeType and Mbed TLS |
 | `linux_runtime_stage` | The Debian runtime under `Build/x86_64/LinuxRuntime/stage` |
 | `edk2_bootloader`, `edk2_bootmanager` | The UEFI programs |
 | `recovery_build` | The installer's init program |
@@ -94,10 +94,25 @@ structure in one, delete the `.o` files under `Build/$ARCH/Userland` before
 | `Build/$ARCH/IMAGE_ROOT/` | The tree the last image was made from |
 | `Build/$ARCH/InstallPayload/` | What the installer writes |
 
+### Mbed TLS
+
+The Git repository of Mbed TLS lacks eight files that its scripts generate with
+Python packages we do not want to need. `Vendor/Library/mbedtls-generated/`
+holds them, taken from the release archive. To move to another release, check it
+out in the submodule with its own submodules, then run
+`Vendor/Library/mbedtls-generated/update.sh VERSION SHA256`. The build stops if
+the two versions differ. Follow the 4.1 LTS branch for security fixes; it is
+maintained until March 2029.
+
 ## The boot image
 
 `Tools/fat_image.py` makes a GPT disk with one FAT32 EFI System Partition at
 sector 2048. It needs no root access and no loop devices.
+
+The files are copied with mtools. mtools 4.0.49 sometimes stores a long name
+with `+` and similar characters replaced by `_`, for the same input, so
+`restore_names()` renames such entries afterwards. The check at the end compares
+the image with the tree and fails the build if a file is missing.
 
 ```
 /EFI/BOOT/        BOOTAA64.EFI or BOOTX64.EFI, BOOTMANAGER.EFI
@@ -124,7 +139,7 @@ sector 2048. It needs no root access and no loop devices.
 
 `Vendor/LinuxRuntime/stage-storage.sh` adds the packages in
 `packages.storage.lock` to the runtime: `ntfs-3g`, `e2fsprogs`, `grub-mount`,
-`fsapfsmount`, `btrfs-progs`, `xfsprogs`, `sshfs`, the OpenSSH client and
+`fsapfsmount`, `btrfs-progs`, `xfsprogs`, `sshfs`, `smbnetfs`, `gocryptfs`, the OpenSSH client,
 `dropbear` and `bubblewrap`, with our scripts `volume-tool`, `remote-tool` and
 `sandbox`.
 

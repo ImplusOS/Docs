@@ -76,6 +76,59 @@ A signal that is ignored, or whose default is to do nothing, does not disturb a
 blocked call. Otherwise the call ends with `EINTR`, or is run again if the
 handler was installed with `SA_RESTART` and the call allows it.
 
+### Tracing (`ptrace`)
+
+`strace` and `gdb` work, for programs of the same CPU. The parts:
+
+| File | Contents |
+|---|---|
+| `Core/Process/ProcessTrace.c` | Who traces whom, when a thread stops, and what the tracer is told |
+| `Compat/Linux/Linux_Ptrace.c` | The Linux requests, `process_vm_readv()`, and the hooks around a system call |
+| `Compat/Linux/Linux_Registers.c` | Register layouts, also used for core dumps |
+| `Core/Process/ProcessMemory.c` | Reading and writing another address space |
+
+- **Where a thread stops.** Always on the way back to user mode, inside signal
+  delivery. A blocked system call holds no kernel state, so a stopped thread is
+  only its saved registers. An event (system-call entry, `fork`, `exec`, exit) sets
+  a `due` bit, and the bit becomes a stop at the next delivery.
+- **System-call entry.** The call is rewound and the thread stops. When it goes on,
+  the call starts from the registers as the tracer left them.
+- **Faults.** For a traced thread the exception handler queues the signal and
+  switches away at once, so the tracer sees the registers of the fault.
+- **Single step.** x86_64 sets the trap flag in the saved flags. arm64 sets `SPSR.SS`
+  and turns on `MDSCR_EL1.SS` only while that thread is on the processor.
+- **Permission.** `process_may_inspect()`: the same user, or `CAP_SYS_PTRACE`. After
+  `prctl(PR_SET_DUMPABLE, 0)` only the capability helps.
+- **Writing.** A debugger may write to read-only code. The page is copied first, so
+  a breakpoint never reaches the file or another process.
+
+`/proc/<pid>/mem`, `auxv`, `status` (`TracerPid`, `t (tracing stop)`) and
+`personality(ADDR_NO_RANDOMIZE)` exist for the same reason. Reads of `mem` go
+around the read-ahead of files: they must be fresh, and the page after the wanted
+one may not exist.
+
+Hardware breakpoints and watchpoints are refused. On x86_64 a user who sets a debug
+register can make `mov ss` followed by `syscall` raise a debug exception on the
+first kernel instruction, where the stack and page tables are still the user's
+(CVE-2018-8897). In `gdb`, use `set can-use-hw-watchpoints 0`; on arm64 it does so
+by itself. i386 programs cannot be traced.
+
+### Core dumps
+
+`Compat/Linux/Linux_CoreDump.c` writes `/var/crash/core.<name>.<pid>` when a signal
+such as `SIGSEGV` or `SIGABRT` ends a 64-bit Linux program. The default limit is 0,
+so nothing is written until `ulimit -c unlimited`.
+
+- The file is written by the worker that tears the process down, outside every
+  spinlock. The threads are off the processors and their slots are kept until then.
+- It holds the registers of all threads and every page of private memory. Pages that
+  still equal their file are left out, except those that begin an ELF file.
+- It is made in `/var/crash/partial`, which only root can enter, gets mode 0600 and
+  its owner there, and is then renamed. Nobody else can open it, even while it is
+  being written. If the filesystem of `/var` cannot store owners (FAT32),
+  `/var/crash` is kept in RAM and is lost at shutdown.
+- A dump that would exceed the limit is deleted, not cut.
+
 ### Starting a program
 
 - `exec` follows symbolic links for the program and for the interpreter of a
@@ -86,7 +139,8 @@ handler was installed with `SA_RESTART` and the call allows it.
 
 ### Limits
 
-`setrlimit()` values are stored and inherited. Only `RLIMIT_NOFILE` is enforced.
+`setrlimit()` values are stored and inherited. Only `RLIMIT_NOFILE` and `RLIMIT_CORE`
+are enforced.
 
 ### Namespaces
 
@@ -168,7 +222,13 @@ Native programs and Linux programs share one kernel table, split into ranges:
 | 1024–8191 | Files of Linux programs |
 
 `eventfd`, `timerfd`, `signalfd`, `inotify` and `epoll` descriptors are files of
-Linux programs too, and reads on them block.
+Linux programs too, and reads on them block. A read of 0 bytes from an
+`inotify` descriptor also waits, and then answers `EINVAL`; programs in Go use
+that to wait.
+
+An `epoll` entry belongs to a pair: the open file and the number it was added
+under. A `dup()` of a descriptor is therefore a second entry. Both go when the
+last descriptor for the file closes, as on Linux.
 
 A Linux program never sees these numbers. `Compat/Linux/Linux_FdTable.c` gives
 each one its own table starting at 0. When a Linux program passes a file to a
@@ -183,7 +243,15 @@ its own descriptor 0. To talk to a Linux program through pipes, start it with
 - **Messages** (`IPC/IPC.c`): a queue of 128 messages of up to 256 bytes per
   process. The window manager protocol uses it.
 - **AF_UNIX sockets** (`IPC/UnixSocket.c`): streams, datagrams and descriptor
-  passing. The Linux netlink socket is built on the same table.
+  passing. The Linux netlink socket is built on the same table. `accept()` and
+  `getpeername()` give the peer's address, with an empty path if it has none: Go
+  treats an address of length 0 as an error and closes the listener.
+  `MSG_PEEK` leaves the data in place, and with `MSG_TRUNC` the answer is the
+  whole length of the message; `ip` measures netlink messages that way.
+  Datagram and sequenced-packet sockets keep message boundaries: `write`,
+  `writev` and `sendmsg` each send one message however many parts they gather,
+  and one read takes one message. A message larger than the 32 KiB buffer gives
+  `EMSGSIZE`.
 - **Shared memory** (`Core/Memory/SharedMemory.c`): window buffers and Linux
   memfds.
 
@@ -243,6 +311,7 @@ CPU-time clocks of a thread and a process count the time they really ran.
 | Serial port | Kernel log, `[app]` launch lines, panics |
 | `/Kernel.log`, `/Kernel.log.old` | The same, on the boot disk |
 | `/Crash.log`, `/Crash.log.old` | Report of a kernel panic, see [Memory and Hardening](Memory_and_Hardening.md) |
+| `/var/crash/core.*` | Core dumps of programs, see [Core dumps](#core-dumps) |
 | `/dev/kmsg`, `/dev/applog` | Kernel log and launch log, for programs |
 | `/proc/memdebug`, `/proc/taskdebug` | Reading them prints a memory or task report on the serial port |
 | `Core/Debug/FlightRec.c` | Record of recent events; off unless built with `-DFLIGHT_REC=1` |

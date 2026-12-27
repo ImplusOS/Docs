@@ -106,7 +106,9 @@ made unique, or `disk<N>p<M>`.
   A volume the user has ejected stays ejected until it is mounted by hand.
 - **Block nodes.** `/dev/disk<N>p<M>` belongs to root (0600). Opening one for
   writing is refused while a mounted volume overlaps it, and mounting is refused
-  while a writer has it open. The raw disk system calls follow the same rule.
+  while a writer has it open (`EBUSY`). The raw disk system calls follow the same
+  rule.
+- **Read-only volumes** answer `EROFS` to every change (`vfs_refusal()`).
 - **System calls.** `SYSCALL_VOLUME_LIST` is open to everybody.
   `SYSCALL_VOLUME_CONTROL` is for root, so applications ask loginui through the
   [broker](Userland.md): connecting and ejecting need no password, formatting and
@@ -114,12 +116,40 @@ made unique, or `disk<N>p<M>`.
   `com.ImplusOS.loginui/DiskTable.c`, not by the kernel. It changes GPT only and
   refuses a table whose checksums are wrong.
 
+### LVM and RAID
+
+Some disks are only pieces of a larger one. `VolumeLvm.c` reads the metadata of
+Linux LVM, `VolumeRaid.c` that of Linux software RAID (`mdadm`). For each
+logical volume or array they describe a new disk to `Platform/IO/MappedDisk.c`:
+a list of ranges on other disks. It gets the next number, `/dev/disk<N>`, and is
+searched like a real one, so every filesystem and tool works on it. An array may
+hold LVM; up to three layers are followed.
+
+| Kind | Access |
+|---|---|
+| LVM, linear and striped, over several disks | Read and write |
+| LVM, the origin of a snapshot | Read only. Writing would need a copy into the snapshot first |
+| LVM snapshots, mirrors, RAID, thin and cache volumes | Not opened |
+| RAID 0 and linear, format 1.x | Read and write |
+| RAID 1, format 1.x | Read only, from the newest member. A crash between two writes would leave members that differ, and we do not keep the bitmap that repairs this |
+| Other RAID levels, format 0.90, an array being reshaped | Not opened |
+
+- Members are never mounted themselves, also when a filesystem starts at the
+  first sector of a RAID 1 member. Writing to one mirror only would damage the
+  array.
+- A volume group that is exported, shared between machines or missing a disk is
+  not opened. One that belongs to another machine (`system_id`) is read only.
+- The checksums of the metadata are checked, and the copy with the highest
+  sequence number is used.
+- A member cannot be written through its block node while anything on top of it is
+  mounted, and the other way round.
+
 ### Volumes the kernel has no driver for
 
 `VolumeForeign.c` recognises NTFS, Btrfs, XFS, APFS, HFS+ and F2FS by their
 signatures. loginui runs `/usr/bin/volume-tool`
 (`Vendor/LinuxRuntime/volume-tool.sh`), which mounts them through FUSE with
-programs from Debian. BitLocker, LUKS and LVM volumes are only named.
+programs from Debian. BitLocker and LUKS volumes are only named.
 
 | | Read | Write | Format | Check |
 |---|---|---|---|---|
