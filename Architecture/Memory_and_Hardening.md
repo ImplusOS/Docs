@@ -128,6 +128,39 @@ To find mappings that are not recorded, build with
 `EXTRA_KERNEL_CFLAGS=-DOS_CONFIG_VMA_STRICT=0`. The kernel then allows such
 accesses and logs them as `[vma] no mapping`.
 
+### Memory near a processor (NUMA)
+
+Machines with several processors have memory that is near one of them and
+farther from the others. `Platform/ACPI/NumaTables.c` reads which memory and
+which CPU belong to which node (SRAT) and how far the nodes are apart (SLIT).
+With fewer than two nodes everything below is off: `numa_is_active()` is false
+and allocation takes the old path.
+
+- `Core/Memory/Numa.c` chooses the node: the one of the running CPU, or what a
+  policy says. It tries the wanted nodes first, then the nodes the control
+  group allows, then any node, each time nearest first.
+- `memory_take_on_node()` takes the page. Each range of a node has its own
+  search mark, so a full node costs nothing to skip.
+- `alloc_user_page()` needs the address of the page, because a policy can
+  belong to an area. Areas from `mmap` keep it in their `vma_t`; heap, stack
+  and program image have a short list per process.
+- `Core/Memory/NumaMove.c` moves pages with the same visitor that makes
+  contiguous memory. Pages of `MAP_SHARED` areas stay where they are.
+- The scheduler lets a program wait for a CPU of the node it last ran on, but
+  passes it over at most eight times.
+
+Only memory of programs is placed. The heap of the kernel, page tables and
+memory from `alloc_page()` come from the lowest free addresses, which are on
+the first node. `brk` allocates at once, so a policy set after it needs
+`MPOL_MF_MOVE`. `MPOL_BIND` prefers another node over stopping the program when
+its nodes are full; Linux would run its out-of-memory killer.
+
+At most 8 nodes are used. `mbind`, `set_mempolicy`, `get_mempolicy`,
+`migrate_pages`, `move_pages`, `set_mempolicy_home_node`, `cpuset.mems`,
+`/proc/<pid>/numa_maps` and `/sys/devices/system/node` work as in Linux 6.1;
+the 32-bit front end has no `move_pages`. To try it, start QEMU with two
+`-numa node` options and run `numactl -H`.
+
 ### Pages shared between processes
 
 - **Copy-on-write**: `fork()` shares pages and counts references
