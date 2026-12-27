@@ -159,9 +159,9 @@ hold LVM; up to three layers are followed.
 - A member cannot be written through its block node while anything on top of it is
   mounted, and the other way round.
 
-### Encrypted disks (LUKS)
+### Encrypted disks (LUKS, BitLocker)
 
-An opened LUKS volume is a mapped disk as well, with one range and a key.
+An opened encrypted volume is a mapped disk as well, with a key.
 `MappedDisk.c` encrypts and decrypts in `mapped_disk_io()`, so filesystems, LVM
 inside the volume and the tools below need nothing special.
 
@@ -177,7 +177,7 @@ inside the volume and the tools below need nothing special.
   key once the last read or write has finished. Ejecting the last volume inside
   closes the disk. `VOLUME_CONTROL_ENCLOSING` answers which encrypted volume
   another one lies in.
-- **AES.** `Core/Crypto/AES_XTS.c` holds the mode, `Arch/*/CPU/AES.c` the CPU's
+- **AES.** `Core/Crypto/DiskCipher.c` holds the modes, `AES.c` the table version, `Arch/*/CPU/AES.c` the CPU's
   instructions. These save and restore the few vector registers they use, because
   the kernel is built without them. A CPU without AES instructions uses a table,
   which is 60 to 90 times slower and could leak the key through cache timing to a
@@ -188,6 +188,26 @@ inside the volume and the tools below need nothing special.
   screen.
 - `VOLUME_FLAG_ENCRYPTED` marks volumes inside. The file manager deletes their
   files for good, because the trash is outside.
+
+**BitLocker.** Volumes of Windows 7 and later and "BitLocker To Go" sticks open
+with the passphrase or the 48-digit recovery key, and can be written.
+`VolumeEncrypted.c` recognises them before the filesystem modules do, because a
+"To Go" stick looks like FAT32. It turns the key structure into ranges:
+
+- Everything stays at its place, except the first sectors. These are kept
+  elsewhere (`start_offset`), because the start of the disk holds the BitLocker
+  header.
+- That copy and the three metadata areas (`hidden_offset`) read as zeros. A write
+  to them fails; it would destroy the volume.
+- Encryption units are numbered by their place on the disk
+  (`VOLUME_KEY_BY_PLACE`), so the moved sectors use the number of the place where
+  they are kept.
+- **Modes**: AES-XTS, AES-CBC, and AES-CBC with the diffuser of Windows 7 (called
+  "elephant" in Linux), 128 or 256 bits, units of 512 or 4096 bytes.
+- `volume-tool` refuses a volume that is only partly encrypted or decrypted, one
+  whose protection is suspended, and the "encrypt on write" kind. A volume that
+  opens only with a TPM needs its recovery key here. Key files (`.BEK`) and smart
+  cards are not supported, and we cannot create BitLocker volumes.
 
 "Encrypted ext4" in the settings is LUKS2 with the defaults of `cryptsetup`. The
 key derivation then takes up to 1 GiB of memory, or half of what the machine
@@ -217,8 +237,7 @@ own reader, `Userland/API/Source/Luks.c`. It knows LUKS2 with
 `VolumeForeign.c` recognises NTFS, Btrfs, XFS, APFS, HFS+ and F2FS by their
 signatures. loginui runs `/usr/bin/volume-tool`
 (`Vendor/LinuxRuntime/volume-tool.sh`), which mounts them through FUSE with
-programs from Debian. BitLocker volumes are only
-named.
+programs from Debian.
 
 | | Read | Write | Format | Check |
 |---|---|---|---|---|
