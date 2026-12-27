@@ -47,6 +47,15 @@ core asked for a restart. The core touches the frame only through the
 `linux_frame_*` functions in `Linux_CompatCore.h`, which the x86_64 directory
 implements for x86_64 kernels (i386 included) and the arm64 directory for arm64.
 
+A memfd may be open several times. `dup()` shares the position; opening
+`/proc/self/fd/<n>` or `/proc/self/exe` gives a new one (`kernel_memfd_t` is the open
+file, `memfd_content_t` the memory).
+
+Container programs work: `crun` has been run on x86_64 with its own PID, network,
+IPC, UTS, cgroup and mount namespaces and limits for memory, CPU and processes.
+`crun` for arm64 as its authors build it does not start, because arm64 runs only
+position-independent programs. The network of a container is a loopback.
+
 `uname` reports release `6.1.0-implus`.
 
 - Extended attributes are not stored. Reading one returns `ENODATA` and setting

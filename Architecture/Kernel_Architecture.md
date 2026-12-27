@@ -157,6 +157,13 @@ so nothing is written until `ulimit -c unlimited`.
   old program is thrown away, so a shell can still read it as a script.
 - Setuid and setgid bits are ignored.
 
+`execveat()` starts a program from a descriptor. A program in a memfd has no path,
+so `Core/VFS/MemfdFS.c` gives it one, `/.memfd/<number>`, and keeps the memory as
+long as a process runs it. Only that process and root may open the path. The same
+is done with a copy when a file was opened through a read-only mount that is gone
+since: `/proc/self/exe` would otherwise lead to the writable original, and a
+container could change the program that started it.
+
 ### Limits
 
 `setrlimit()` values are stored and inherited. Only `RLIMIT_NOFILE` and `RLIMIT_CORE`
@@ -174,12 +181,56 @@ inherits it. `clone()`, `unshare()` and `setns()` change it.
 | Network | A loopback of its own and nothing else, see `Network_Stack.md` |
 | PID | Process numbers. `unshare()` moves only the children, as on Linux. Processes outside are neither listed in `/proc` nor reachable by number |
 | Mount | The mount table, see `VFS_and_FileSystems.md` |
+| Cgroup | The control group the process was in becomes `/` in `/proc/<pid>/cgroup` and for a new `cgroup2` mount |
 | User | The process may call itself uid 0. Its real uid still decides about files. `uid_map` and `gid_map` take one line and change what the process sees |
 
 Only root, or a process in its own user namespace that has `CAP_SYS_ADMIN`,
-may make the others. A
-cgroup namespace is refused with `EINVAL`: there are no cgroups. The links in
+may make the others. The links in
 `/proc/<pid>/ns/` give the numbers, and `setns()` takes an open one of them.
+
+### Control groups
+
+A control group (cgroup, version 2) is a set of processes with common limits.
+Groups form a tree, seen as folders in `/sys/fs/cgroup`. A child process starts
+in the group of its parent.
+
+| File | Contents |
+|---|---|
+| `Core/Process/Cgroup.c` | The tree, who is in which group, number of processes, freezing, ending a whole group, CPU masks |
+| `CgroupCpu.c` | CPU quota and weights |
+| `CgroupMemory.c` | Whose memory it is, and what happens at a limit |
+| `Core/VFS/CgroupFS.c`, `CgroupFiles.c` | The folders, and the table of control files with one function to show and one to store |
+
+There can be 256 groups. The controllers are `cpuset`, `cpu`, `memory` and `pids`.
+
+- **Membership** is `process_t.cgroup`. It is set in the four places that create
+  a process or thread, with the process table lock held. `clone3()` with
+  `CLONE_INTO_CGROUP` and `fork` ask `cgroup_admits_locked()` first, which is
+  where `pids.max` counts.
+- **Quota** (`cpu.max`). The time a thread ran is taken from its group and all
+  groups above at each tick. A group with nothing left gets no CPU until its
+  period ends. What it ran too long is taken from the next period, so the
+  average is right although one run is measured in ticks of 4 ms.
+- **Weights** (`cpu.weight`). Only when groups with different weights exist does
+  the scheduler leave round robin: it takes the group that ran least for its
+  weight. Within a group the threads take turns; without that the first in the
+  table would always win.
+- **Freezing** sets one more stop bit, `PROCESS_STOPPED_FREEZE`, next to those of
+  signals and `ptrace`. `cgroup.events` says `frozen 1` when every thread has left
+  its CPU. A frozen process that a debugger interrupts runs until its trace stop
+  and is then frozen again.
+- **Events.** Files such as `cgroup.events` wake `poll()` (`POLLPRI`) and inotify.
+  `cgroup_refresh()` compares the state every few milliseconds. A group that fills
+  and empties between two looks is still reported, because membership raises
+  `event_seq` itself.
+- **Moving a process** needs the right to write `cgroup.procs` in the target and in
+  the nearest group above both. The rights are those of the process that opened
+  the file, not of the one that writes.
+
+For memory see [Memory and Hardening](Memory_and_Hardening.md).
+
+Not supported: threaded groups (`cgroup.type` stays `domain`), the `io` controller,
+pressure files, and version 1. All time is reported as user time.
 
 ### Capabilities
 

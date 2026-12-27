@@ -45,6 +45,7 @@ and does not go through a public VFS function must call `mount_translate()`.
 | `bind`, with or without `MS_REC` | The source path |
 | `tmpfs` | A new folder in `/run/.mounts`, removed by `umount` |
 | `proc`, `sysfs`, `devtmpfs`, `devpts` | The one the system has |
+| `cgroup2` | The control groups, from the root of the caller's cgroup namespace |
 | `fuse`, `fuse.<name>`, `fuseblk` | A folder served by a program, see [FUSE](#fuse) |
 
 - The system list is changed by root only. A process gets its own copy with
@@ -57,7 +58,17 @@ and does not go through a public VFS function must call `mount_translate()`.
 - Permissions are checked along the path the program sees. A bind mount
   therefore checks once, when it is made, that its source may be reached.
 - An open file or folder also keeps its real path. When the list changes,
-  `mount_express()` finds where that place is visible now.
+  `mount_express()` finds where that place is visible now. `/proc/<pid>/fd/<n>`
+  shows a file covered by a mount by the name it was opened with.
+- `/proc/<pid>/fd/<n>` works as a mount target and in the middle of a path, and
+  `/proc/<pid>/exe` can be opened.
+- `openat2()` honours `RESOLVE_IN_ROOT`, `BENEATH`, `NO_SYMLINKS`, `NO_MAGICLINKS` and
+  `NO_XDEV`. The lookup is done step by step in `linux_walk_step()`. `RESOLVE_CACHED`
+  always returns `EAGAIN`.
+- `..` in the root folder of a process leads onto a mount that covers this folder
+  (`mount_find_over()`). Container programs use it to reach what they have just
+  mounted.
+- After `pivot_root()` the lists in `/proc` show only the process's own mounts.
 - `mount_translate()` must run once per path. Pass the path the program sees to
   `vfs_*` functions and the translated one only to helpers that do not
   translate, such as `devfs_path_rdev()`. After `pivot_root()` a second
@@ -72,6 +83,8 @@ and does not go through a public VFS function must call `mount_translate()`.
 - A list has 64 entries.
 - Each entry has its own device number in `stat()`, so programs that stop at a
   filesystem boundary work.
+- A folder opened before something was mounted on it leads to the new mount if it
+  has no other visible name. On Linux it stays below.
 - Open files keep a mount busy. A process whose current folder is on it does not.
 
 ### FUSE
@@ -282,6 +295,15 @@ Small files are in the kernel heap; larger ones use separate pages and grow
 without being copied. Modes, links and times are kept, which is why programs
 that need them can run from `/tmp`. Hard links work. `/tmp` and `/dev/shm` are
 open to everybody (01777); loginui empties them when a session ends. Limits: 16384 files, paths of 256 bytes.
+
+## Files with changing contents
+
+A driver with the media kind `VFS_MEDIA_KIND_LIVE` produces a file's text at each
+read from position 0, so a program can keep the file open and read it again. The
+size in `stat()` is 0. When the object is gone, `VFS_SIZE_GONE` makes reads and
+writes return `ENODEV`. `cgroup2` uses this.
+
+At most 512 folders can be open at once in the system (`FILE_MAX_DIR_HANDLE_CONFIG`).
 
 ## DevFS
 

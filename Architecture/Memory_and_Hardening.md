@@ -227,6 +227,29 @@ The kernel heap, kernel stacks and DRM buffers use it when the normal
 allocation fails. `compact_stall`, `compact_fail` and `compact_success` in
 `/proc/vmstat` count the calls.
 
+### Memory of control groups
+
+`CgroupMemory.c` keeps a two-byte tag for each page frame: the group that pays for
+it, and whether it is shared. The tags are in blocks that are allocated when a
+frame of the block is first charged. A page belongs to the group that first
+touched it, and stays there when the process moves, as on Linux.
+
+- `alloc_user_page()` charges a frame, `alloc_user_frame()` does not. A frame is
+  uncharged in `release_page_locked()` when its last user is gone, and
+  `cgroup_move_frame()` takes the tag along when memory is compacted.
+- Compressed pages count for `memory.swap.current` with their compressed size and
+  no longer for `memory.current`.
+- Above `memory.high` pages of the group are compressed. At `memory.max` the same is
+  tried first; then one process of the group is ended, or all with
+  `memory.oom.group`. A process with `oom_score_adj` -1000 is left alone.
+- `memory.min` and `memory.low` keep a group's pages from being compressed for others.
+- This runs at the entry of a system call and in page faults, next to
+  `swap_balance()`.
+
+Differences from Linux: file cache, page tables, socket buffers and other kernel
+memory are not charged. `memory.high` does not slow a process down. `memory.peak`
+cannot be reset.
+
 ### When memory runs out
 
 If a page fault from user mode finds no page, and enough eviction passes to go
