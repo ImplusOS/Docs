@@ -51,6 +51,11 @@ A memfd may be open several times. `dup()` shares the position; opening
 `/proc/self/fd/<n>` or `/proc/self/exe` gives a new one (`kernel_memfd_t` is the open
 file, `memfd_content_t` the memory).
 
+A path like `/proc/self/fd/<n>` stands for the open file itself in `stat`,
+`chmod`, `chown`, `utimensat`, `truncate`, `access`, `statfs`, `linkat` and
+`inotify_add_watch`, also for a file that has been deleted. `lstat` shows the
+link. Servers use this to work on a file they hold open with `O_PATH`.
+
 Container programs work: `crun` has been run on x86_64 with its own PID, network,
 IPC, UTS, cgroup and mount namespaces and limits for memory, CPU and processes.
 `crun` for arm64 as its authors build it does not start, because arm64 runs only

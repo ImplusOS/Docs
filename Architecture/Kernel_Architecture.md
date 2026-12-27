@@ -348,7 +348,13 @@ a new user namespace, the bounding set and the ambient set. They decide about:
 - mounts, new namespaces and the host name (`CAP_SYS_ADMIN`);
 - changing ids (`CAP_SETUID`, `CAP_SETGID`).
 
-Everything else asks for the real uid with `process_may_administer()` or
+A process has a real, an effective, a saved and a file id for the user and the
+group. `uid` and `gid` in `process_t` are the effective ones; `setfsuid()` and
+`setfsgid()` change only `fsuid` and `fsgid`, which decide about files and follow
+every change of the effective id. Servers like Samba check after each step that
+the real id did not move. `access()` uses the file id, not the real id.
+
+Everything else asks for the uid outside of user namespaces with `process_may_administer()` or
 `process_access_uid()`. Never use `process_get_credentials()` for a decision:
 in a user namespace a program chooses that uid itself.
 

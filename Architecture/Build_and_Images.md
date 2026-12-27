@@ -151,7 +151,7 @@ the image with the tree and fails the build if a file is missing.
 `packages.storage.lock` to the runtime: `ntfs-3g`, `e2fsprogs`, `grub-mount`,
 `fsapfsmount`, `btrfs-progs`, `xfsprogs`, `sshfs`, `smbnetfs`, `gocryptfs`,
 `cryptsetup`, the OpenSSH client,
-`dropbear`, `bubblewrap` and `lklfuse` (from NixOS; the host needs `zstd`), with our scripts `volume-tool`, `remote-tool` and
+`dropbear`, `bubblewrap`, the server part of Samba and `lklfuse` (from NixOS; the host needs `zstd`), with our scripts `volume-tool`, `remote-tool` and
 `sandbox`.
 
 ### LiveCD and install media

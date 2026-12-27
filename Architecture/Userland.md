@@ -48,7 +48,7 @@ on `/run/session.broker` while somebody is signed in (`API/Source/Broker.h`,
 | Check the password (lock screen), change it, remove another user | Yes |
 | Format or erase a disk, add or remove a partition | Yes |
 | Go back to a snapshot, delete one | Yes |
-| Switch the firewall, open or close a port, share the connection, switch remote login | Yes |
+| Switch the firewall, open or close a port, share the connection, switch remote login or file sharing | Yes |
 | Add a user, save the machine's settings, set the clock | No |
 | Switch to the sign-in screen without signing out | No |
 | Connect or eject a volume, make a snapshot, open an encrypted one with its passphrase | No |
@@ -109,6 +109,27 @@ port 22 in the firewall.
 - The host key is made at the first connection, in `/etc/dropbear/`.
 - Signing out at the desktop also ends the remote sessions of the same user that
   began while the desktop session was running.
+
+### File sharing
+
+Settings → Network shares the user's own home folder over SMB. The server is
+Samba's `smbd`; `com.ImplusOS.loginui/FileShare.c` starts it like the SSH server
+and opens port 445 while at least one user shares.
+
+- **Its own password.** SMB needs a hash (MD4) that is as good as the password
+  itself and quick to guess from. `.users.db` holds only slow, salted hashes, so
+  the login password must not be kept in the other form too. The user chooses a
+  second password; Settings refuses one that equals the login password.
+- `/home/.file-share/private` holds the hashes and the server's state; only root
+  can enter it. `/home/.file-share/users` has an empty file for each user who
+  shares. Removing a user removes both.
+- loginui writes `smb.conf` before each start, so changes to it are lost.
+- Only SMB 3 is accepted, always signed, and encrypted if the client can.
+  Guests are refused, and nobody can open another user's folder.
+- The computer does not announce itself. The other side opens the address that
+  Settings shows, `smb://<address>/<user>`.
+- `/usr/libexec/samba` holds the helpers that answer the question which shares
+  there are. Printing is off.
 
 ### Settings
 

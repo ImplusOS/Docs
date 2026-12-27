@@ -177,7 +177,10 @@ the 32-bit front end has no `move_pages`. To try it, start QEMU with two
   an allocation fails. `/proc/meminfo` counts them as available.
 - **Shared file mappings** (`SharedFile.c`): writable `MAP_SHARED` mappings of
   one file use the same pages. `read()` and `write()` see them.
-- **Shared memory** (`SharedMemory.c`): window buffers, memfds.
+- **Shared memory** (`SharedMemory.c`): window buffers, memfds, mapped tmpfs
+  files. The object grows with the file and keeps its pages, so a mapping made
+  before the file grew shows the new contents too. Samba's databases depend on
+  this. A tmpfs mapping may reach 64 MiB past the end of the file.
 
 ## Swap
 
