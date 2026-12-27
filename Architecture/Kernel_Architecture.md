@@ -191,6 +191,56 @@ into the ring that a program maps. The real `perf` tool works with it: `stat`,
 - Rules for rights are those of Linux with `perf_event_paranoid` 2: a normal
   user may watch only the user side of the own programs.
 
+### Programs in the kernel (`bpf`)
+
+`Core/Ebpf/` holds maps, programs and their helpers; `Compat/Linux/Linux_Bpf*.c`
+is the Linux call. libbpf and `bpftool` work with it, and so do objects that
+`clang -target bpf` made, with global variables, pinned maps and BTF.
+
+**There is no verifier that follows values.** Linux proves at load time that a
+program cannot touch wrong memory. That proof is thousands of lines, and an
+error in it opens the kernel. Here a program never holds a real pointer:
+
+- `EbpfProgram.c` checks codes, registers, jumps and helper numbers at load
+  time. The messages use the words of Linux, because libbpf looks for some.
+- What a program sees as a pointer is a number that `ebpf_look()` in `EbpfRun.c`
+  translates at **every** access: stack, context, packet, map entry, ring
+  buffer record. Everything else ends the program. A program that Linux
+  refuses to load can therefore load here and stop at the wrong access; the
+  serial log says so, and the result counts as 0 ("refuse").
+- A run ends after 1,000,000 instructions, inside a timer interrupt after
+  50,000. The same limit bounds loops and callbacks.
+
+The price is speed: there is no compiler, only the interpreter.
+
+| Program type | Where it runs |
+|---|---|
+| Socket filter | `SO_ATTACH_BPF` on raw and packet sockets, `BPF_PROG_TEST_RUN` |
+| Perf event | When a sample is due (`PERF_EVENT_IOC_SET_BPF`, links); 0 drops the sample |
+| cgroup device | Before a Linux program opens a device file |
+| cgroup socket, address | `socket`, after `bind`; before `bind`, `connect` and `sendto` |
+
+Maps: hash, array, their per-CPU and LRU forms, prefix tree, queue, stack,
+program array, perf event array, stack traces, ring buffer. Values are
+allocated when the map is made, so an entry never moves while a program holds
+it. Loading programs needs `CAP_BPF` or `CAP_SYS_ADMIN` outside a user
+namespace, as `unprivileged_bpf_disabled` says.
+
+Objects are counted twice: every holder, and holders in user space
+(`user_refs`). When the last of these goes, a program array lets go of its
+programs; otherwise a program that calls itself through the array would never
+be freed. A perf program runs under the perf lock with interrupts off, so
+`ebpf_object_drop_later()` leaves freeing to the next `bpf` call, and
+`perf_event_write_raw()` is told that the lock is held.
+
+`/sys/fs/bpf` (`Core/VFS/BpfFS.c`) keeps pinned objects until restart.
+Attachments of a cgroup go away with the cgroup.
+
+Missing: kernel and user probes, trace points, XDP and traffic control, cgroup
+packet programs, maps in maps, `bpf_iter`, CO-RE against the kernel (there is
+no `/sys/kernel/btf/vmlinux`). Loading or attaching one of these fails; it is
+not accepted silently.
+
 ### Core dumps
 
 `Compat/Linux/Linux_CoreDump.c` writes `/var/crash/core.<name>.<pid>` when a signal
