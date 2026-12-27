@@ -24,10 +24,21 @@ Without a network card there is no loopback either.
 
 ## Receiving
 
-The stack polls. A timer tick or a socket call schedules a poll, and one CPU at
-a time runs `network_stack_receive()`, which reads frames from the card and
-delivers queued loopback packets. If another CPU asks meanwhile, the first one
-goes round again. TCP retransmission and IPv4 cleanup run every 60 ticks.
+One CPU at a time runs `network_stack_receive()`, which reads frames from the
+card and delivers queued loopback packets. If another CPU asks meanwhile, the
+first one goes round again. It runs when
+
+- a driver calls `platform.frames_waiting()` from its interrupt handler, which
+  sets a flag and wakes an idle CPU. If no CPU is idle, the next system call or
+  tick sees the flag;
+- a timer tick or a socket call schedules it. This is all there is for a card
+  without message interrupts and for Wi-Fi, and then a frame waits up to one tick
+  (4 ms).
+
+`VirtIONet` uses an interrupt for its receive queue. The handler switches further
+interrupts off until the queue has been read, so a fast sender does not cause one
+interrupt per frame. This took the answer time of a small request from 4–6 ms to
+0.1 ms. TCP retransmission and IPv4 cleanup run every 60 ticks.
 
 The Ethernet layer passes each frame to ARP, IPv4 or IPv6 through handlers they have
 registered. The handler is told which interface the frame came in on. A frame

@@ -277,6 +277,9 @@ sets the window size.
     password exists only until the second mount is ready. `folder` in it names
     the folder to open. The port is always 445, and names are looked up only
     with DNS.
+  - `nfs://[uid[.gid]@]host[:port]/export` starts our own [NFS client](#nfs)
+    instead of the tool. It is connected when the folder appears in
+    `/proc/mounts`; if the program ends first, its log says why.
 - An encrypted folder is a `gocryptfs` directory: contents and names are
   encrypted, sizes and the number of files are not. Any folder with a
   `gocryptfs.conf` asks for the password when opened and is mounted under
@@ -290,6 +293,28 @@ sets the window size.
 - "アドレスからダウンロード…" saves a file from an `https://` or `http://`
   address. Like ZIP, it runs in a second process, so a slow or hostile server
   cannot stop the window.
+
+### NFS
+
+`com.ImplusOS.nfs` is a native NFS version 3 client that serves the folder
+through `/dev/fuse`. There is no NFS code in the kernel, and the usual user-space
+clients need libraries we would otherwise not ship.
+
+- It takes one launch argument with six lines: host, port, uid, gid, path and
+  target. Native programs cannot be given open files, so a failure is written to
+  `<target>.log`. The program stays until the folder is unmounted.
+- The port mapper is asked for the ports, and 2049 is used if it does not answer.
+- NFS 3 trusts the uid the client sends. Files are shown with the numbers from
+  the server, except that the given uid and gid appear as the user's own. The
+  request comes from a port below 1024, as servers ask by default.
+- Writes are sent as `UNSTABLE` and kept, up to 4 MiB, until a `COMMIT` at flush
+  or close. If the server was restarted in between, its verifier has changed and
+  they are sent again.
+- A deleted file that is still open is renamed to `.nfs…` and removed at close.
+- Folder listings are cached for 3 seconds, so changes by others may show late.
+- While a server does not answer, a request is repeated with the same number for
+  one minute. Then the program gets an error.
+- Not there: NFS 4, Kerberos, file locks, IPv6.
 
 ### HTTPS for native programs
 
@@ -356,6 +381,9 @@ are installed in `/etc/ImplusOS/linux-env/` and read by `LinuxEnv.c`.
 strings, math, `stdio`, `iconv` and name lookup. The CPU-specific part is in
 `Source/src/sys/<arch>/`. It is only for native programs; Linux programs use
 Debian's glibc.
+
+`poll()`, `select()`, `connect()`, `send()` and `recv()` wait with system call 301
+and look again when it returns, instead of sleeping for fixed times.
 
 `Library/Source/` (crypto, Unicode, UUIDs) is compiled into native programs and
 into the kernel, so it must not depend on either.

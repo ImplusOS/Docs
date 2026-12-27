@@ -9,7 +9,7 @@ driver_module_init(const driver_binary_t *kernel_api)
         └─► returns const driver_module_descriptor_t *   (NULL: not usable here)
 ```
 
-The ABI is in `Module/DriverBinary.h`, version 4.4. The major version changes
+The ABI is in `Module/DriverBinary.h`, version 4.5. The major version changes
 when existing modules stop working, the minor version when something is added.
 
 ## Resident code
@@ -219,10 +219,15 @@ controller's `*_bulk_part()` sends one part:
 | `disk` | Raw sectors by disk number, for filesystems |
 | `fs` | Read files, for example firmware |
 | `bus` | Report devices found on a bus |
-| `platform` (4.2) | ACPI root table, other ACPI tables and the memory of an ACPI device (4.3), interrupt lines that are not PCI, waiting inside the driver's own thread, power events, large memory for devices (4.4) |
+| `platform` (4.2) | ACPI root table, other ACPI tables and the memory of an ACPI device (4.3), interrupt lines that are not PCI, waiting inside the driver's own thread, power events, large memory for devices (4.4), `frames_waiting()` for network cards (4.5) |
 | `hal`, `io`, `system`, `dbg` | CPU operations, port I/O, CPU count, serial log |
 
 The ungrouped fields repeat some of these for older modules.
+
+**Message interrupts.** `pci.enable_msix()` works on both CPUs: through the local
+APIC on x86_64, and through the GICv2m frame that the ACPI interrupt table names
+on arm64. A machine with only an ITS has no such frame. The call then returns -1,
+so a driver must also work without interrupts.
 
 ### Rules
 

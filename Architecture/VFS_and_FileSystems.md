@@ -99,6 +99,9 @@ mounted tree is `/.fuse/<n>`, and the target is an alias of it.
 - When the program ends, its mounts disappear and waiting calls get `ENOTCONN`.
 - Requests wait inside the kernel instead of being run again, because a request
   that was sent may already have changed something.
+- A native program serves a folder with `folder_serve(device, target, source)`
+  after opening `/dev/fuse`. It speaks the same protocol as a Linux program. The
+  NFS client is the example, see [Userland](Userland.md#nfs).
 
 ## Volumes
 
@@ -237,19 +240,40 @@ own reader, `Userland/API/Source/Luks.c`. It knows LUKS2 with
 `VolumeForeign.c` recognises NTFS, Btrfs, XFS, APFS, HFS+ and F2FS by their
 signatures. loginui runs `/usr/bin/volume-tool`
 (`Vendor/LinuxRuntime/volume-tool.sh`), which mounts them through FUSE with
-programs from Debian.
+programs from Debian and with `lklfuse`.
 
 | | Read | Write | Format | Check |
 |---|---|---|---|---|
 | ext2/3/4 | Kernel | Kernel | `mke2fs` | `e2fsck` |
 | exFAT, FAT | Kernel | Kernel | Kernel | `fsck.exfat`, `fsck.fat` |
 | NTFS | `ntfs-3g` | `ntfs-3g` | `mkntfs` | `ntfsfix` |
-| Btrfs | `grub-mount` | - | - | `btrfs check`, without repair |
-| XFS, HFS+, F2FS | `grub-mount` | - | - | - |
+| Btrfs | `lklfuse` | `lklfuse` | - | `btrfs check`, without repair |
+| XFS | `lklfuse` | `lklfuse` | - | - |
+| HFS+, F2FS | `grub-mount` | - | - | - |
 | APFS | `fsapfsmount` | - | - | - |
 
 XFS cannot be checked: `xfs_repair` needs a larger sparse file in memory than
 tmpfs allows.
+
+`lklfuse` is the filesystem code of Linux 6.6 as an ordinary program (Linux
+Kernel Library). Debian has no package with Btrfs in it, so
+`packages.storage.lock` names the NixOS build, and `unpack-nar.py` takes the one
+file out of it. Its interpreter path does not exist here; `volume-tool` starts it
+through `ld-linux-x86-64.so.2`.
+
+- `lklfuse` reports success before it has mounted anything. `volume-tool` looks
+  for the mount instead. If writing is impossible, it mounts read-only, and if
+  Linux 6.6 does not know the format, it tries `grub-mount`.
+- XFS volumes made with the defaults of very new tools (parent pointers, exchange
+  range, metadata directories) are refused by both. Btrfs volumes of several
+  disks are not supported either.
+- `default_permissions` is needed: the program runs as root and would let every
+  user do everything.
+- Linux keeps written data in the memory of that process for a while. Ejecting
+  waits until it has ended, and turning the computer off ends the programs that
+  serve filesystems last (`Kernel_Architecture.md`).
+- APFS stays read-only. The only free code that writes it calls itself
+  experimental and warns of damage to the volume.
 
 ## Filesystem modules
 

@@ -376,6 +376,8 @@ Numbers are in `Core/Syscall/Syscall.h` and dispatch is in
 | 250–254, 260–261 | Shutdown, memory totals, debug information |
 | 262–295 | Wi-Fi, kernel log, shared-memory descriptors, spawn with environment, disk and GPU usage, file information and owner, network configuration, sound volume, spawn with standard descriptors, uid of an AF_UNIX peer, volumes, firewall, sleep, display power |
 | 296–299 | Desktops: show one, the one shown, uid of a process, unmap the framebuffer |
+| 300 | Serve a folder through an open `/dev/fuse` (`folder_serve()`) |
+| 301 | Wait until something a `poll` could see has changed, at most 1 second |
 
 Errors are negative `os_status_t` values (`Include/Kernel/Status.h`), chosen to
 equal negative errno values.
@@ -568,7 +570,8 @@ batteries, temperatures and lid, and puts the computer to sleep.
 - **Heat is the exception.** Two readings in a row at the critical temperature
   turn the computer off, whatever the programs do.
 - **Turning off** from the desktop sends `SIGTERM` to Linux programs and waits up
-  to three seconds. Linux's `reboot()` does not, because its caller has already
+  to three seconds. Then the programs that serve a FUSE filesystem get theirs and
+  up to 20 seconds, because they may still have to write to a disk. Linux's `reboot()` does not, because its caller has already
   done so. The firmware's method is tried first, then the kernel's own.
 - There is no control of CPU frequency.
 
