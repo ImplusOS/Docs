@@ -67,7 +67,8 @@ the MTU of that interface.
 
 **Strict hosts.** A packet is accepted only if its destination is an address of
 the interface it came in on (`ipv4_is_for_interface()`). Linux is less strict.
-Here a machine on the local network cannot reach the address of a tunnel.
+Here a machine on the local network cannot reach the address of a tunnel, unless
+forwarding is on.
 
 **Binding to an interface.** `SO_BINDTODEVICE` and `SO_BINDTOIFINDEX` limit a
 socket to one interface, for sending and for receiving. Two sockets may use the
@@ -115,8 +116,47 @@ The address and the state of the main interface belong to the DHCP client.
 Changing them answers `EOPNOTSUPP`. On the other cards an address set by hand
 wins: the DHCP client leaves the card alone until the address is removed.
 
-**Not there:** forwarding between interfaces, policy routing (`ip rule`), VLANs,
-and IPv6 on tunnels and on cards other than the main one.
+**Not there:** policy routing (`ip rule`), VLANs, and IPv6 on tunnels and on
+cards other than the main one.
+
+## Forwarding and sharing the connection
+
+`Forward.c` passes IPv4 packets for other machines on. It is off by default. Two
+things switch it on:
+
+- A program writes `1` to `/proc/sys/net/ipv4/ip_forward` (needs
+  `CAP_NET_ADMIN`). Packets keep their addresses.
+- An interface is shared. This is the field `shared` of `firewall_state_t`, the
+  line `share eth0` in `/home/.firewall.conf`, and the switch "Internet sharing"
+  in the settings. Packets that leave through this interface get its address
+  (NAT). Reading `ip_forward` then gives `1` as well.
+
+`ipv4_receive()` puts fragments together first, because only the first one has
+the ports. `forward_takes()` then says whether the packet is dealt with.
+
+- **Flows.** Up to 8192 are remembered, each found from both directions. An open
+  TCP connection is kept for 2 hours 4 minutes without a packet, UDP for 3
+  minutes, a ping for 1 minute. When the table is full, the oldest flow that is
+  not an open TCP connection goes.
+- **Ports.** NAT uses 16384 to 32767. Our own sockets choose theirs from 32768
+  up, so an answer belongs to one or the other.
+- **Changed packets.** Checksums are corrected by the difference, not computed
+  again. A packet that was damaged on the way stays recognisable.
+- **ICMP errors** carry the start of the packet they are about. Its addresses are
+  changed back too; path MTU discovery through NAT needs this.
+- **Refused**: a sender address that is not reached through the interface the
+  packet came in on, and broadcasts of another network.
+- **Answers to the sender**: "time exceeded", "no route", and "too big" with the
+  MTU if the packet must not be split. Otherwise it is split.
+- **Firewall.** A new connection from the main or the shared interface needs a
+  rule, like one to this computer. One from the other interfaces is allowed
+  unless a rule for leaving traffic denies it.
+- The packet is changed in a copy (`g_copy`). One buffer is enough, because only
+  one CPU at a time receives.
+
+There is no DHCP server for the machines behind us and no port forwarding from
+outside. IPv6 is not forwarded. Programs cannot set up NAT through `iptables` or
+`nft`; there is no netfilter.
 
 ## IPv4
 
@@ -268,8 +308,9 @@ by `SO_RCVBUF`.
 
 ## Firewall
 
-`Firewall.c` decides at two places: `ip_dispatch()` for arriving packets, after
-reassembly, and TCP connect and UDP send for our own.
+`Firewall.c` decides at three places: `ip_dispatch()` for arriving packets, after
+reassembly, TCP connect and UDP send for our own, and `Forward.c` for the first
+packet of a forwarded connection.
 
 - **Arriving**: a new TCP connection or a UDP datagram nobody asked for needs a
   rule that allows it. Otherwise it is dropped without an answer. The firewall is
@@ -287,12 +328,14 @@ a line is wrong, the lines before it are used.
 
 ```
 enabled yes
+share eth0
 allow in tcp 22
 allow in udp 5000-5010 from 192.168.1.0/24
 deny out any any to 2001:db8::/32
 ```
 
-The settings application switches it and opens single ports, through loginui's
+The settings application switches it, shares the connection of the main
+interface and opens single ports, through loginui's
 broker. System calls: `SYSCALL_FIREWALL_GET` (everyone) and
 `SYSCALL_FIREWALL_SET` (root). `Userland/API/Source/Firewall.c` reads and writes
 the file.

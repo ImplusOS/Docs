@@ -46,7 +46,7 @@ on `/run/session.broker` while the session runs (`API/Source/Broker.h`,
 |---|---|
 | Check the password (lock screen), change it, remove another user | Yes |
 | Format or erase a disk, add or remove a partition | Yes |
-| Switch the firewall, open or close a port, switch remote login | Yes |
+| Switch the firewall, open or close a port, share the connection, switch remote login | Yes |
 | Add a user, save the machine's settings, set the clock | No |
 | Connect or eject a volume, open an encrypted one with its passphrase | No |
 
