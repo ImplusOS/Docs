@@ -116,6 +116,11 @@ prints it.
   the same time therefore ends with the new state.
 - Program, heap and stack addresses are recorded only after an `mprotect`.
   Faults there are not refused by the table.
+- An entry can name the file it shows (`VmaFile.c`: path, device, inode and
+  offset, counted by reference). The parts of the program file and of the
+  dynamic linker are kept in a second, small list (`vma_add_image()`), because
+  the first one decides about faults and must not contain them. Debuggers and
+  `perf` find the program files through these names.
 - `process_user_reserve()` records a range as fully accessible. Code that gives
   addresses to a program must use it, or call `vma_set()`.
 

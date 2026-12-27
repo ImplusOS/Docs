@@ -165,6 +165,32 @@ first kernel instruction, where the stack and page tables are still the user's
 (CVE-2018-8897). In `gdb`, use `set can-use-hw-watchpoints 0`; on arm64 it does so
 by itself. i386 programs cannot be traced.
 
+### Measuring (`perf_event_open`)
+
+`Core/Perf/` counts and samples; `Compat/Linux/Linux_Perf.c` is the Linux call.
+`PerfEvents.c` keeps the events and the hooks, `PerfRecords.c` writes records
+into the ring that a program maps. The real `perf` tool works with it: `stat`,
+`record` (also `-g`, `--call-graph dwarf` and `-a`), `report`, `script`.
+
+- Only software events exist: the two clocks, page faults, switches,
+  migrations, `dummy` and `bpf-output`. The processor's own counters are not
+  offered (`ENOENT`), and `perf` then uses the clock by itself.
+- An event hangs on a task slot or on a CPU. A thread or child inherits it when
+  the program asked for that. The numbers of an ended child are added to the
+  event it came from.
+- The hooks in the scheduler, the fault handlers, `fork`, `exec` and `mmap`
+  return at once while no event exists (`g_perf_watchers`).
+- Samples come from the 250 Hz tick, so that is also the highest rate. A sample
+  says how much time passed since the one before, so sums are right although
+  single periods are longer than asked for.
+- One lock protects everything. It is taken inside the process table lock,
+  never the other way round. Memory is freed later, outside of it.
+- A sample reads the user's stack while locks are held. `user_space_peek()`
+  makes the fault handlers give up at once instead of loading the page.
+- Waiting programs are woken by the next tick, not from inside the scheduler.
+- Rules for rights are those of Linux with `perf_event_paranoid` 2: a normal
+  user may watch only the user side of the own programs.
+
 ### Core dumps
 
 `Compat/Linux/Linux_CoreDump.c` writes `/var/crash/core.<name>.<pid>` when a signal
