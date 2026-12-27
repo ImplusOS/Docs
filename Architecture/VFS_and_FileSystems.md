@@ -322,6 +322,51 @@ has a controlling terminal.
 The system call copies to and from the program. `dev_ioctl` gets the argument of
 the program unchanged and copies by itself.
 
+## fanotify and file handles
+
+`Core/VFS/Fanotify.c` holds the groups, marks and events.
+`Compat/Linux/Linux_Fanotify.c` checks the arguments and writes the Linux
+records.
+
+**What a mark names.** Paths are compared after `mount_translate()`, so a mark
+also sees accesses through a bind mount or from a container.
+
+| Mark | Compared with |
+|---|---|
+| File or folder | Its real path. The mark follows a rename and goes with the file |
+| Mount | `vfs_mount_id()`, the number in `/proc/self/mountinfo` |
+| Filesystem | `vfs_device_number()`, also the `f_fsid` of `statfs()` |
+
+A mounted path has a number from 1001 up that is never used again. A filesystem
+that is part of the system uses its device number. A new mount namespace gives
+its copies new numbers, so a mount mark does not reach into it.
+
+**Events with a descriptor.** An event keeps the path, not the file. The file is
+opened when the program reads the event, with
+`syscall_file_open_quietly()`: it asks nobody and raises no events, and neither
+does the use of that descriptor. If the file is gone by then, the event is
+dropped. Linux still hands it out.
+
+**Permission events.** `fanotify_ask()` waits in place until every group has
+answered, "before content" groups first. It must be called without a spinlock.
+The places are: opening a file or folder, reading from one, and starting a
+program (`syscall_file_ask_to_run()`, also for the interpreter of a script, the
+dynamic loader and native programs). A refusal is `EPERM`. When the group
+closes, waiting programs go on. A waiting program can be killed. A refused
+dynamic loader ends the program, because its old image is already gone.
+
+**File handles.** `FileHandle.c` gives a path a 64-bit number for
+`name_to_handle_at()`, `open_by_handle_at()` and the ids in fanotify events. The
+table follows renames and forgets deleted files (`ESTALE`). It holds 65536
+paths and drops the one that was used longest ago. Handles do not survive a
+restart.
+
+**Differences from Linux.** Two hard links to one file are two objects. A started
+program reports its close event at once, not when it ends. There are no
+descriptors for processes (`FAN_REPORT_PIDFD`), no mount events, no filesystem
+error events and no audit records: these flags answer `EINVAL`. Limits: 256
+groups, 128 for one user, 65536 marks and 16384 queued events for a group.
+
 ## Consistency
 
 - **Caches.** `vfs_read_at()` reads through the shared file cache, and
@@ -341,7 +386,8 @@ the program unchanged and copies by itself.
 - **Change events.** `FsNotify.c` implements `inotify`. The VFS and tmpfs report
   opens, writes, renames and deletions by path to `fsnotify_emit*()`, and
   `fsnotify_active()` makes that free when nobody watches. Limits: 256 instances,
-  8192 watches, 16384 queued events.
+  8192 watches, 16384 queued events. The same calls feed fanotify, see
+  [below](#fanotify-and-file-handles).
 - **Sparse files.** `SEEK_DATA` and `SEEK_HOLE` work; a filesystem that does not
   record holes reports one block of data up to the end.
 - **Names of open files.** `/proc/<pid>/fd/<n>` gives the real path, with

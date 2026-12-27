@@ -60,7 +60,7 @@ Waiters use `Core/Syscall/Poll_Wait.c` (poll, epoll and per-pipe channels),
 `Syscall_Futex.c` or `Core/Sync/WaitQueue.c`. Read the wait generation
 *before* checking the condition, or a wake-up between the two is lost.
 
-Code that cannot be run again, such as a FUSE request or a volume being
+Code that cannot be run again, such as a FUSE request, a fanotify question or a volume being
 formatted, may sleep in place with `process_park_current()` and take a
 `Core/Sync/SleepLock.c` lock. It must not hold a spinlock, and user memory must
 never be touched while `g_process_table_lock` is held.
@@ -292,7 +292,7 @@ Native programs and Linux programs share one kernel table, split into ranges:
 | 768–1023, 0x8000 and up | AF_UNIX sockets (1024 in total) |
 | 1024–8191 | Files of Linux programs |
 
-`eventfd`, `timerfd`, `signalfd`, `inotify` and `epoll` descriptors are files of
+`eventfd`, `timerfd`, `signalfd`, `inotify`, `fanotify` and `epoll` descriptors are files of
 Linux programs too, and reads on them block. A read of 0 bytes from an
 `inotify` descriptor also waits, and then answers `EINVAL`; programs in Go use
 that to wait.
