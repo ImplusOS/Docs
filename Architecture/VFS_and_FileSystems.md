@@ -137,7 +137,8 @@ made unique, or `disk<N>p<M>`.
 ### LVM and RAID
 
 Some disks are only pieces of a larger one. `VolumeLvm.c` reads the metadata of
-Linux LVM, `VolumeRaid.c` that of Linux software RAID (`mdadm`). For each
+Linux LVM (with `LvmText.c` for the text and `LvmDisk.c` for the disk layout),
+`VolumeRaid.c` that of Linux software RAID (`mdadm`). For each
 logical volume or array they describe a new disk to `Platform/IO/MappedDisk.c`:
 a list of ranges on other disks. It gets the next number, `/dev/disk<N>`, and is
 searched like a real one, so every filesystem and tool works on it. An array may
@@ -146,8 +147,9 @@ hold LVM; up to three layers are followed.
 | Kind | Access |
 |---|---|
 | LVM, linear and striped, over several disks | Read and write |
-| LVM, the origin of a snapshot | Read only. Writing would need a copy into the snapshot first |
-| LVM snapshots, mirrors, RAID, thin and cache volumes | Not opened |
+| LVM, the origin of snapshots | Read and write, if all its snapshots can be kept up to date; otherwise read only |
+| LVM snapshots | As the group says; ours are read only |
+| LVM mirrors, RAID, thin and cache volumes | Not opened |
 | RAID 0 and linear, format 1.x | Read and write |
 | RAID 1, format 1.x | Read only, from the newest member. A crash between two writes would leave members that differ, and we do not keep the bitmap that repairs this |
 | Other RAID levels, format 0.90, an array being reshaped | Not opened |
@@ -161,6 +163,36 @@ hold LVM; up to three layers are followed.
   sequence number is used.
 - A member cannot be written through its block node while anything on top of it is
   mounted, and the other way round.
+
+### Snapshots
+
+A snapshot keeps an earlier state of a logical volume. The format is that of
+Linux, so both systems can make, read and delete each other's snapshots.
+
+- **How it works.** `Platform/IO/SnapshotStore.c` handles the store of a snapshot
+  (dm-snapshot, persistent, version 1). Before the first write to a chunk of the
+  volume, its old content goes to the store of every snapshot, then the table of
+  the store is written, and only then the volume. A crash in between loses
+  nothing. Later writes to the same chunk cost nothing extra.
+- **Out of room.** A store that is full makes its snapshot useless, as in Linux
+  (`VOLUME_FLAG_SPOILED`). The volume itself is not affected. A new store takes a
+  fifth of the volume, at least 128 MiB, or what is left; below 16 MiB the answer
+  is `ENOSPC`.
+- **Making and deleting** (`LvmChange.c`) writes a new version of the group's
+  metadata: first the text, then the header that points to it, on every disk of
+  the group. Groups with a missing disk or parts we do not know are refused.
+- **Going back** (`VOLUME_CONTROL_SNAPSHOT_RESTORE`) copies the kept chunks over
+  the volume. The snapshot stays, and so do the others, because these are normal
+  writes. Repeating an interrupted run finishes the work. The volume list stays
+  usable meanwhile; both volumes answer `EBUSY`.
+- The volume must be unmounted for all three. Otherwise the snapshot would hold a
+  filesystem in the middle of a change.
+- Snapshots are not mounted by themselves. Their volume name is that of the
+  snapshot, not the label, because all of them have the same label.
+- `VOLUME_CONTROL_MAKE_GROUP` turns a partition into a group with one volume and
+  keeps some of the space free for snapshots. "ext4 with snapshots" in the
+  settings uses it with 20 percent.
+- An ordinary partition cannot have snapshots: there is no place for the store.
 
 ### Encrypted disks (LUKS, BitLocker)
 

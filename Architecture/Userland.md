@@ -47,10 +47,11 @@ on `/run/session.broker` while somebody is signed in (`API/Source/Broker.h`,
 |---|---|
 | Check the password (lock screen), change it, remove another user | Yes |
 | Format or erase a disk, add or remove a partition | Yes |
+| Go back to a snapshot, delete one | Yes |
 | Switch the firewall, open or close a port, share the connection, switch remote login | Yes |
 | Add a user, save the machine's settings, set the clock | No |
 | Switch to the sign-in screen without signing out | No |
-| Connect or eject a volume, open an encrypted one with its passphrase | No |
+| Connect or eject a volume, make a snapshot, open an encrypted one with its passphrase | No |
 | Change the passphrase of a disk, let the TPM open the system disk | No, the passphrase |
 
 The kernel tells loginui the uid of the caller. After three wrong passwords it
@@ -58,7 +59,7 @@ makes that user wait. Volumes that are connected belong to the user on the
 screen. A user who is signed in cannot be removed. Only loginui can read `.users.db`; other programs get the
 list of users from `/etc/passwd` with `accounts_list()`.
 
-Formatting, checking or unlocking a volume takes long. loginui then answers when the job is
+Formatting, checking or unlocking a volume and going back to a snapshot take long. loginui then answers when the job is
 done, and the application waits without blocking with `broker_begin_storage()`
 and `broker_poll_storage()`.
 
