@@ -191,8 +191,26 @@ inside the volume and the tools below need nothing special.
 
 "Encrypted ext4" in the settings is LUKS2 with the defaults of `cryptsetup`. The
 key derivation then takes up to 1 GiB of memory, or half of what the machine
-has; a computer with less cannot open the disk. The disk ImplusOS itself starts
-from cannot be encrypted: the boot loader has no support for it.
+has; a computer with less cannot open the disk.
+
+**The system disk.** The installer can encrypt it. Then there is no Debian
+runtime yet when the disk has to be opened, so init and the installer use our
+own reader, `Userland/API/Source/Luks.c`. It knows LUKS2 with
+`aes-xts-plain64`, Argon2 and PBKDF2 with SHA-256, and creates headers that
+`cryptsetup` opens. It changes a header only if it understands all of it.
+`Boot_Sequence.md` describes the start.
+
+- `VOLUME_CONTROL_MAKE_ROOT` makes an opened FAT32 volume the root.
+  `SystemRoot.c` closes the log files, points `disk_read()` and `disk_write()` at
+  the new disk, starts the FAT32 module again, drops cached content and opens the
+  logs there. It works once per boot, only while no file is open on the old root,
+  and returns to the old root if the new one cannot be read.
+- Only the start partition stays readable for others: the loader, the kernel, the
+  drivers and init. Nobody can read it for secrets, but somebody with the disk in
+  their hands can replace it, unless secure boot is on.
+- "Passphrase…" in the settings goes through loginui (`DiskKeys.c`): it adds the
+  new passphrase, opens the disk with it as a test, and only then removes the old
+  one.
 
 ### Volumes the kernel has no driver for
 

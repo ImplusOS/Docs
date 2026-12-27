@@ -153,11 +153,18 @@ the image with the tree and fails the build if a file is missing.
 ### LiveCD and install media
 
 The LiveCD holds the complete system. The install media holds the kernel, the
-drivers and the installer (`RecoveryEnvironment/`), which writes
-`/Recovery/ImplusOS-install.img` to a disk block by block. Two limits:
+drivers and the installer (`RecoveryEnvironment/`).
 
-- An installed disk is a bare FAT32 volume with no GPT, so it does not boot
-  from a legacy BIOS.
+The installer makes a new GPT and writes `/Recovery/ImplusOS-install.img`, which
+is a FAT32 volume, into the system partition. `Fat32Image.c` makes the file
+tables larger on the way, so the volume fills the partition. Installed x86_64
+disks start with UEFI and with a legacy BIOS: the boot code is copied from the
+install media.
+
+The installer asks whether to encrypt the disk. `Boot_Sequence.md` shows the
+layout this gives. Everything on the chosen disk is lost in both cases.
+
+- The install image must be smaller than 4 GiB, because it is a file on FAT32.
 - On arm64 the install image leaves out `/usr` and `/lib64`, so the installed
   system has no Linux runtime. The LiveCD has it.
 

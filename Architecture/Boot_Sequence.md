@@ -106,6 +106,25 @@ starts `com.ImplusOS.loginui`, then starts whatever is listed in
 `/Userland/autostart.list`. If the login screen is missing it starts the window
 manager itself. See [Userland](Userland.md).
 
+### An encrypted system disk
+
+```
+sector 2048   start partition, 512 MiB, FAT32: loader, boot manager, kernel, drivers, init
+              /BootManager/encrypted.conf:  luks=<UUID>  keymap=<us|jis>
+the rest      LUKS2 partition: the complete FAT32 system, with the same files again
+```
+
+The boot loader needs no support for encryption: it starts the kernel and init
+from the start partition as always. Init (`DiskUnlock.c`) finds
+`encrypted.conf`, looks for the LUKS partition with that UUID, asks for the
+passphrase, opens the partition and makes the volume inside the root. Everything
+after that, from the DHCP client on, comes from the encrypted system. F2 changes
+the keyboard layout, because the passphrase is typed before any settings can be
+read. If the partition is missing, init waits for it and looks again.
+
+The kernel, the drivers and init exist twice. A change to them has to go to both
+places; the ones in the start partition are used.
+
 ## When the boot stops
 
 | Symptom | Look at |
