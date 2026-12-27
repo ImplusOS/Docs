@@ -33,17 +33,18 @@ it the program to run.
 | File in `Compat/Linux/` | Contents |
 |---|---|
 | `Syscall_LinuxCompat.c` | The shared implementation, in x86_64 numbers and structures. Built for both CPUs |
-| `X64/Syscall_LinuxX64.c` | What only x86_64 needs: the entry from `syscall`, register frame access, thread creation, `arch_prctl` |
-| `arm64/Syscall_LinuxArm64.c` | Converts AArch64 calls and structures; register frame access on arm64 |
-| `i386/Syscall_LinuxI386.c` | Converts `int 0x80` calls and 32-bit structures |
+| `x86_64/Syscall_Linux_x86_64.c` | What only x86_64 needs: the entry from `syscall`, register frame access, thread creation, `arch_prctl` |
+| `arm64/Syscall_Linux_arm64.c` | Converts AArch64 calls and structures; register frame access on arm64 |
+| `i386/Syscall_Linux_i386.c` | Converts `int 0x80` calls and 32-bit structures |
 | `Linux_FdTable.c` | Per-process descriptor numbers |
+| `Linux_Uring*.c` | io_uring: the ring, its requests, the operations, and what is registered |
 | `Linux_NetIf.c` | Interface queries and netlink |
 | `SysvShm.c` | System V shared memory |
 
 Each directory holds one front end. It fills in a `linux_call_t`, calls
 `linux_syscall_core()`, and writes the result to the register frame unless the
 core asked for a restart. The core touches the frame only through the
-`linux_frame_*` functions in `Linux_CompatCore.h`, which the X64 directory
+`linux_frame_*` functions in `Linux_CompatCore.h`, which the x86_64 directory
 implements for x86_64 kernels (i386 included) and the arm64 directory for arm64.
 
 `uname` reports release `6.1.0-implus`.
@@ -53,6 +54,42 @@ implements for x86_64 kernels (i386 included) and the arm64 directory for arm64.
 - Inode numbers are made unique per mount before a program sees them
   (`linux_public_ino`).
 - `/dev/ptmx`: `TIOCGPTPEER` returns a number from the caller's own table.
+
+### io_uring
+
+The feature set is that of Linux 6.1: operations up to `SENDMSG_ZC`.
+
+- **Rings** are shared memory that the program maps through the ring's
+  descriptor.
+- **Submitting.** `io_uring_enter()` runs each request at once. A request that
+  would block goes on the ring's `waiting` list. One worker thread per ring
+  ("iou-wrk") polls that list, runs requests marked `ASYNC`, and serves the
+  timers. It starts when it is first needed and ends after two idle seconds.
+  With `SQPOLL` it also takes the submissions and stays.
+- **Lists.** Only the worker takes requests off `waiting` and the timer list. A
+  cancel marks the request and wakes the worker.
+- **Delayed requests** outlive the call that made them. Addresses, message
+  headers and vectors are copied first (`uring_stabilize()`), as on Linux; the
+  data buffers are not.
+- **`DRAIN` inside a chain** makes the first request of the chain wait, and the
+  next chain too.
+- **Provided buffers.** A buffer is picked before the attempt, and goes back when
+  there was nothing to read. Asking first whether the file is ready would wait
+  for ever on a device that cannot be polled.
+
+Different from Linux:
+
+| What | Here |
+|---|---|
+| Another process uses the ring (after `fork`) | `EPERM`; with `SQPOLL` it may still wake and wait |
+| `SQPOLL` idle time | Sleeps after a short spin and sets `NEED_WAKEUP`; `sq_thread_idle` is not used |
+| `DEFER_TASKRUN` | Completions may appear before the program asks for them |
+| Poll requests | Report the state the worker sees; data that arrives and is read before it looks gives no completion. The list is scanned, so thousands of waiting polls are slow |
+| `IOPOLL` | The ring is made; reads and writes answer `EOPNOTSUPP`, as on a filesystem without polled I/O |
+| Zero-copy sends | The data is copied; the notification says so when asked |
+| Two rings that hold each other through sent descriptors | Not freed until the processes end |
+| `SPLICE`, `TEE`, `URING_CMD`, `NO_MMAP`, resource tags, `REGISTER_RING_FDS`, personalities | Refused with an error |
+| i386 programs and x86_64 programs under the translator | `ENOSYS` |
 
 ### Adding or fixing a Linux system call
 

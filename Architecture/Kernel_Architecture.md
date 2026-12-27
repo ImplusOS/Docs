@@ -65,6 +65,26 @@ formatted, may sleep in place with `process_park_current()` and take a
 `Core/Sync/SleepLock.c` lock. It must not hold a spinlock, and user memory must
 never be touched while `g_process_table_lock` is held.
 
+`linux_direct_call()` runs a Linux call from inside the kernel for a caller that
+cannot be restarted. It sets the thread's "never blocks" mark, so a call that
+would park answers `EAGAIN` instead.
+
+### Kernel worker threads
+
+`process_start_worker()` starts a thread of the current process that never runs
+user code. It has the process's address space and descriptor table, so
+`copy_to_user()` works in it. It takes no signals, does not keep the process
+alive (`is_worker`), and ends when its function returns. It sleeps only in
+place, with `process_park_current()`. io_uring is its only user today.
+
+### Threads that have ended
+
+A slot is free again as soon as its thread has ended. Nobody waits for a Linux
+thread: the C library learns of its end from `CLONE_CHILD_CLEARTID`. A thread
+must therefore be made with `thread_detached` set. If it is not, its slot stays
+taken until the whole process ends, and a program that starts about a thousand
+threads one after another gets no more.
+
 ### Signals
 
 A signal is pending for one thread or for the process. Standard signals are
@@ -233,6 +253,18 @@ last descriptor for the file closes, as on Linux.
 A Linux program never sees these numbers. `Compat/Linux/Linux_FdTable.c` gives
 each one its own table starting at 0. When a Linux program passes a file to a
 native one, the file is duplicated into the native range.
+
+The kernel can keep a file open that no program number names:
+`lxfd_hold()` adds a hold to a number and `lxfd_release_held()` drops it. The
+file closes when the last number and the last hold are gone. io_uring holds the
+files of waiting requests and its registered files this way.
+
+The last close of a file runs under the file table's spinlock. A close hook must
+not close other files there. io_uring only marks its ring as abandoned, and
+`linux_uring_reap()` frees it after the lock is released.
+
+An ordinary file is always ready in `poll`, for writing too, even when it was
+opened read-only.
 
 Native programs share one set of numbers, so `file_dup2()` cannot give a child
 its own descriptor 0. To talk to a Linux program through pipes, start it with
