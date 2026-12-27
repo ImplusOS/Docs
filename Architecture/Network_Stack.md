@@ -423,3 +423,40 @@ A NIC driver may fill in the `wifi_*` functions of `driver_nic_t`. Programs use
 |---|---|
 | AIC8800 (USB) | Supported. Needs its firmware from `/Kernel/Driver/Firmware/AIC8800/` |
 | WiFi (PCI) | Finds the adapter and says in the kernel log that it cannot start it. There is no code yet to load a PCI adapter's firmware |
+
+### Security of a Wi-Fi connection
+
+The AIC8800 firmware sends and encrypts frames. The driver does everything that
+needs the password. `aic_wpa_choose()` picks the method from what the access
+point announces, the best one first:
+
+| Method | Key management | Management frames protected |
+|---|---|---|
+| WPA3 (SAE) | 8 | Always |
+| WPA2 | 2 | Only if the access point requires it |
+| WPA2 with SHA-256 | 6 | Always |
+
+Networks without a password work. WEP, WPA1 alone and WPA3-Enterprise do not.
+
+| File | Role |
+|---|---|
+| `AIC8800_P256.c` | Arithmetic on the P-256 curve (SAE group 19) |
+| `AIC8800_Sae.c` | The SAE exchange: two commit and two confirm frames |
+| `AIC8800_Wpa.c` | Choice of the method, and the key handshakes |
+| `AIC8800_Crypto.c` | Hashes, AES, key derivation |
+
+- **SAE is computed by the driver, not by the firmware.** The firmware asks with
+  `SM_EXTERNAL_AUTH_IND`. The driver sends the authentication frames itself with
+  `aic_tx_mgmt()` and reports the result with `SM_EXTERNAL_AUTH_RSP`.
+- **The time must not depend on the password.** The curve code has no branches or
+  table lookups that depend on secrets, and "hunting and pecking" always does its
+  40 rounds. Someone who can measure the time could otherwise guess the password.
+  Hash-to-element is used when the access point offers it.
+- **WPA3 never falls back to WPA2.** If an access point announces both and SAE
+  fails, the connection fails. Otherwise an attacker could break SAE on purpose
+  and then attack the WPA2 handshake.
+- **The announcement is checked again.** The driver keeps the security elements
+  of the beacon and compares them with the copy in message 3 of the handshake,
+  which is protected. A difference means that somebody changed the beacon.
+- Random numbers come from the kernel through `platform.random_bytes()`. The
+  driver refuses to load on a kernel without it.

@@ -9,7 +9,7 @@ driver_module_init(const driver_binary_t *kernel_api)
         └─► returns const driver_module_descriptor_t *   (NULL: not usable here)
 ```
 
-The ABI is in `Module/DriverBinary.h`, version 4.5. The major version changes
+The ABI is in `Module/DriverBinary.h`, version 4.6. The major version changes
 when existing modules stop working, the minor version when something is added.
 
 ## Resident code
@@ -219,7 +219,7 @@ controller's `*_bulk_part()` sends one part:
 | `disk` | Raw sectors by disk number, for filesystems |
 | `fs` | Read files, for example firmware |
 | `bus` | Report devices found on a bus |
-| `platform` (4.2) | ACPI root table, other ACPI tables and the memory of an ACPI device (4.3), interrupt lines that are not PCI, waiting inside the driver's own thread, power events, large memory for devices (4.4), `frames_waiting()` for network cards (4.5) |
+| `platform` (4.2) | ACPI root table, other ACPI tables and the memory of an ACPI device (4.3), interrupt lines that are not PCI, waiting inside the driver's own thread, power events, large memory for devices (4.4), `frames_waiting()` for network cards (4.5), `random_bytes()` for keys (4.6) |
 | `hal`, `io`, `system`, `dbg` | CPU operations, port I/O, CPU count, serial log |
 
 The ungrouped fields repeat some of these for older modules.
