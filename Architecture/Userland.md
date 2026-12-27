@@ -26,20 +26,21 @@ Paths are under `Userland/` unless they start with another component.
 |---|---|
 | `/home/.users.db` | Accounts, with salted password hashes |
 | `/home/<name>/` | Home directory |
-| `/run/session.user`, `.uid`, `.home` | Who is signed in |
+| `/run/session.<uid>.user`, `.home` | One pair for each signed-in user |
+| `/run/session.current` | Uid of the user on the screen, for programs that run as root |
 | `/run/user/<uid>/` | Runtime directory |
 | `/var/System/autologin`, or `autologin.conf` in loginui's `Resource/` | Automatic sign-in; off as shipped |
 
 A deleted user leaves the line `~:-:-` in `.users.db`. The uid is 1000 plus the
 line number, so removing the line would give the files of one user to another.
 
-`API/Source/Session.h` reads the session. Launchers of Linux programs use it to
-set the uid, `HOME` and `XDG_RUNTIME_DIR`.
+`API/Source/Session.h` reads the session of the caller's uid. Launchers of Linux
+programs use it to set the uid, `HOME` and `XDG_RUNTIME_DIR`.
 
 loginui runs as root. The window manager lowers itself to the signed-in user
 before it does anything else, so everything started from the desktop runs as
 that user. What a user may not do directly goes through loginui, which listens
-on `/run/session.broker` while the session runs (`API/Source/Broker.h`,
+on `/run/session.broker` while somebody is signed in (`API/Source/Broker.h`,
 `com.ImplusOS.loginui/BrokerServer.c`):
 
 | Request | Needs the user's password |
@@ -48,19 +49,51 @@ on `/run/session.broker` while the session runs (`API/Source/Broker.h`,
 | Format or erase a disk, add or remove a partition | Yes |
 | Switch the firewall, open or close a port, share the connection, switch remote login | Yes |
 | Add a user, save the machine's settings, set the clock | No |
+| Switch to the sign-in screen without signing out | No |
 | Connect or eject a volume, open an encrypted one with its passphrase | No |
 
 The kernel tells loginui the uid of the caller. After three wrong passwords it
-makes the caller wait. Only loginui can read `.users.db`; other programs get the
+makes that user wait. Volumes that are connected belong to the user on the
+screen. A user who is signed in cannot be removed. Only loginui can read `.users.db`; other programs get the
 list of users from `/etc/passwd` with `accounts_list()`.
 
 Formatting, checking or unlocking a volume takes long. loginui then answers when the job is
 done, and the application waits without blocking with `broker_begin_storage()`
 and `broker_poll_storage()`.
 
-Signing out sends every process of the session a terminate signal and shows
-loginui again. There is one session at a time: "switch user" signs the first
-user out.
+Signing out sends every process of that user a terminate signal and shows
+loginui again. loginui then starts itself once more as that user with the
+argument `clean <uid>`, which empties the shared folders (`/tmp`, `/dev/shm`,
+`/var/tmp`, `/run/lock`). Because it has only the rights of that user, the files
+of the others stay.
+
+### Several users at once
+
+Up to eight users can be signed in; one of them is on the screen. "Switch user"
+in the Start menu and on the lock screen shows loginui, and the programs of the
+first user go on running. `com.ImplusOS.loginui/Desks.c` keeps the list. Signing
+in again as the same user returns to the running desktop.
+
+Every user has a window manager of their own. The kernel decides which one may
+use the screen and the input devices
+([rules](Kernel_Architecture.md#desktops)). A switch goes like this:
+
+1. The window manager closes its menus, lets go of the GPU scanout, unmaps the
+   framebuffer (`Core/WM_Away.c`) and asks loginui to switch. From then on it
+   draws nothing, but still answers its applications.
+2. loginui takes the screen. If another process still maps the framebuffer, the
+   kernel names it, and loginui ends it.
+3. After the password, loginui lets go of the screen and shows the window
+   manager of that user, which draws everything again.
+
+A window manager that did not let go could watch what the next user does, so
+step 2 does not trust it.
+
+- Shutting down while somebody else is signed in asks for a second click,
+  because it ends that user's programs.
+- Sound of a user in the background goes on playing.
+- The kernel knows only the process that mapped the framebuffer, not a child
+  that inherited the mapping.
 
 ### Remote login
 
@@ -72,8 +105,8 @@ port 22 in the firewall.
 - Only public keys are accepted, from `~/.ssh/authorized_keys`. Passwords and
   root are refused.
 - The host key is made at the first connection, in `/etc/dropbear/`.
-- Signing out at the desktop also ends the remote sessions that began while the
-  desktop session was running.
+- Signing out at the desktop also ends the remote sessions of the same user that
+  began while the desktop session was running.
 
 ### Settings
 

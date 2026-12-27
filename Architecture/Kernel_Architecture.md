@@ -299,6 +299,7 @@ Numbers are in `Core/Syscall/Syscall.h` and dispatch is in
 | 220–236 | AF_UNIX, audio, CPU usage, priority |
 | 250–254, 260–261 | Shutdown, memory totals, debug information |
 | 262–295 | Wi-Fi, kernel log, shared-memory descriptors, spawn with environment, disk and GPU usage, file information and owner, network configuration, sound volume, spawn with standard descriptors, uid of an AF_UNIX peer, volumes, firewall, sleep, display power |
+| 296–299 | Desktops: show one, the one shown, uid of a process, unmap the framebuffer |
 
 Errors are negative `os_status_t` values (`Include/Kernel/Status.h`), chosen to
 equal negative errno values.
@@ -396,6 +397,25 @@ that the flags ask for.
   `EMSGSIZE`. See "Local sockets" below.
 - **Shared memory** (`Core/Memory/SharedMemory.c`): window buffers and Linux
   memfds.
+
+### Desktops
+
+`Core/Syscall/Syscall_Desktop.c` keeps one window manager for each uid and knows
+which of them is shown. Only root chooses it, with `desktop_show()`.
+
+| Who | May |
+|---|---|
+| The shown window manager | Read the keyboard and the mouse |
+| Programs of the same uid as the shown window manager | Draw, map the framebuffer, own the scanout |
+| Root | All of it; reads input only while no desktop is shown |
+| Everybody else | None of it |
+
+- `desktop_show()` answers with the pid of a process of another user that still
+  maps the framebuffer. No desktop is shown until that process is gone or has
+  unmapped it.
+- Asking for the window manager gives the one of the caller's uid.
+- Messages (`IPC/IPC.c`) go to processes of the same uid and to root. Root may
+  send to everybody.
 
 ### Local sockets
 
