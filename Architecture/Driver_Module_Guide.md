@@ -9,7 +9,7 @@ driver_module_init(const driver_binary_t *kernel_api)
         └─► returns const driver_module_descriptor_t *   (NULL: not usable here)
 ```
 
-The ABI is in `Module/DriverBinary.h`, version 4.3. The major version changes
+The ABI is in `Module/DriverBinary.h`, version 4.4. The major version changes
 when existing modules stop working, the minor version when something is added.
 
 ## Resident code
@@ -33,6 +33,7 @@ when existing modules stop working, the minor version when something is added.
 |---|---|---|
 | `Serial_Driver` | Serial | 5 |
 | `PCI_Driver` | PCI | 10 |
+| `IOMMU_Driver` | IOMMU | 12 |
 | `VirtIO_Driver` (GPU) | Display | 20 |
 | `USB_Driver` (OHCI, UHCI, EHCI, XHCI, HID, mass storage) | USB | 30 |
 | `VirtIOBlk_Driver`, `NVMe_Driver`, `AHCI_Driver`, `ATA_Driver` | Block | 40, 41, 42, 43 |
@@ -176,6 +177,36 @@ separate chips, `CRB.c` for the command buffer of TPMs inside the processor or
 firmware. On arm64 the address comes from the ACPI device `MSFT0101`. Start
 methods that call an ACPI function (2 and 8) are not supported.
 
+### IOMMU
+
+`Security/IOMMU/` drives the unit between the devices and the memory
+(`driver_iommu_t`). It starts right after PCI, before any driver that lets a
+device read memory. What it protects is described in
+[Memory and Hardening](Memory_and_Hardening.md#devices-and-memory-iommu).
+
+| File | Role |
+|---|---|
+| `IOMMU_Driver.c` | Finds the unit, common helpers |
+| `PageTable.c` | The page table; each unit gives the format of its entries |
+| `IntelVTd.c` | Intel VT-d, ACPI table `DMAR` |
+| `AmdVi.c` | AMD-Vi, ACPI table `IVRS` |
+| `ArmSMMU.c` | Arm SMMUv3, ACPI table `IORT` |
+
+A second-level stream table of the SMMU must start at a multiple of its own size;
+the unit ignores the low bits of its address (`iommu_aligned_pages()`).
+
+### USB transfers
+
+`Bus/USB/Bounce.c` copies data for the OHCI, UHCI and EHCI drivers into DMA
+memory, splits long transfers and keeps the data toggle of each endpoint. A
+controller's `*_bulk_part()` sends one part:
+
+| Controller | Largest part | Reason |
+|---|---|---|
+| EHCI | 16 KiB | One descriptor has five pages |
+| OHCI | 2 KiB | QEMU stops the controller after 33 packets of one endpoint in a frame |
+| UHCI | 16 packets | Fits in one frame |
+
 ### Kernel functions a module can use
 
 | Group in `driver_binary_t` | Contents |
@@ -188,7 +219,7 @@ methods that call an ACPI function (2 and 8) are not supported.
 | `disk` | Raw sectors by disk number, for filesystems |
 | `fs` | Read files, for example firmware |
 | `bus` | Report devices found on a bus |
-| `platform` (4.2) | ACPI root table, other ACPI tables and the memory of an ACPI device (4.3), interrupt lines that are not PCI, waiting inside the driver's own thread, power events |
+| `platform` (4.2) | ACPI root table, other ACPI tables and the memory of an ACPI device (4.3), interrupt lines that are not PCI, waiting inside the driver's own thread, power events, large memory for devices (4.4) |
 | `hal`, `io`, `system`, `dbg` | CPU operations, port I/O, CPU count, serial log |
 
 The ungrouped fields repeat some of these for older modules.
@@ -197,11 +228,18 @@ The ungrouped fields repeat some of these for older modules.
 
 - **Everything goes through the table.** An undefined symbol makes the module
   fail to load.
+- **A device may only use memory made for devices**: `dma_alloc()`,
+  `dma_alloc_ex()`, or `platform.device_pages()` for large buffers such as a
+  framebuffer. Do not give it the address of heap memory or of a caller's buffer;
+  an IOMMU stops the access.
+- **Switch bus mastering on through the table** (`pci.enable_bus_master()` or
+  `pci_write_config()`), even if the firmware has already done it. This is what
+  lets the device through the IOMMU. Reset the device first if you can: the
+  firmware may have left it running.
 - **Test for `NULL`** before using a function added in a later minor version.
 - **Use `Interfaces/MMIO.h`** for device registers. Plain `volatile` accesses
   can crash under HVF on arm64.
-- **Give devices physical addresses** from `dma_alloc()` or `virt_to_phys()`,
-  never the address of a static object.
+- **Give devices physical addresses**, from `dma_alloc()` or `virt_to_phys()`.
 - **Sizes**: a module file may be 2 MiB and its memory image 4 MiB. Put larger
   data in `Drivers/Firmware/<Name>/` and read it with `fs`.
 - **Limits**: 32 preloaded modules, 64 loaded in all.

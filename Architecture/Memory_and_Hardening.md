@@ -420,6 +420,40 @@ After adding a system call or a driver, build once with
 `[guard]` in the log. `link=` and `caller=` are addresses in
 `Kernel_Main.ELF.sym`. A CPU without SMAP or PAN runs without the guard.
 
+## Devices and memory (IOMMU)
+
+A device can read and write memory without the CPU. An IOMMU checks these
+accesses. If the computer has one that we support (Intel VT-d, AMD-Vi, Arm
+SMMUv3), `Core/Hardening/Iommu.c` uses it from the moment the PCI driver runs:
+
+- **Which devices.** Every device is blocked. A device is let through when its
+  driver switches bus mastering on. Devices behind an old PCI bridge appear under
+  the number of the bridge, so that number is let through too.
+- **Which memory.** Only memory made for devices: the DMA pool
+  (`DMA_Memory.c`), `device_pages_alloc()` for framebuffers and graphics buffers,
+  and what the firmware reserves for its own devices. Memory from
+  `device_pages_alloc()` is taken away again before it is freed.
+- Addresses do not change: the device uses the physical address.
+- The unit's own tables are not in memory that devices can reach.
+
+The serial log says `[iommu] on: ` and the kind. A stopped access is reported
+once a second at most, up to 32 lines:
+`[iommu] stopped device 00:05.0 reading from 0x1861b000`. This is nearly always a
+driver that uses ordinary memory.
+
+Limits: all devices share one table, so one device can reach the buffers of
+another. Interrupts sent by devices are not checked. The time between the
+firmware and the PCI driver is not covered. Without an IOMMU nothing changes.
+
+To test, start QEMU with one of these. VirtIO devices only take part with
+`iommu_platform=on,disable-legacy=on`.
+
+| Unit | Options |
+|---|---|
+| Intel | `-machine q35 -device intel-iommu` |
+| AMD | `-machine q35 -device amd-iommu,dma-remap=on` |
+| Arm | `-machine virt,iommu=smmuv3` |
+
 ## Other measures
 
 - The kernel is built with `-fstack-protector-strong`. The guard value is
