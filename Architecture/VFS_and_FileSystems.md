@@ -247,6 +247,29 @@ before the driver sees them, and Linux programs get `EFBIG`.
 A writable shared mapping (`MAP_SHARED`) reaches only the first 4 GiB of a file.
 The ZIP functions of the file manager refuse files and archives over 4 GiB.
 
+### Named pipes and entry types
+
+`vfs_create_special()` makes a node that is neither a file nor a folder. It calls
+the driver's `creat_excl()` with `NULL` for the file and the type in the upper
+bits of the mode. A driver that has such nodes returns the type bits from
+`get_mode()`, and `vfs_special_type()` reads them there. tmpfs and ext support
+this. FAT32, exFAT and FUSE answer `EPERM`, as Linux does for FAT.
+
+`mknod()` makes named pipes, plain files and sockets. Device nodes are refused
+with `EPERM`: the kernel does not look up drivers by number.
+
+`readdir` fills `type` and `id` in `vfs_dirent_t` (since driver API 4.1). They
+become `d_type` and `d_ino`, which must agree with `stat()`; `find` and Python
+rely on it. A driver that leaves them 0 gets a number made from the path and the
+type "file" or "folder". In `/dev` the kernel asks for each entry instead.
+
+### Paths with `..`
+
+For a Linux program `a/..` is the parent of the folder that `a` leads to, and an
+error if `a` does not exist or is a file. `linux_resolve_parents()` walks such a
+path part by part. Inside a changed root (`chroot()`) and in native programs `..`
+only removes the part before it.
+
 ## FAT32
 
 The root filesystem, read and write (`Drivers/FileSystem/FAT32/`). FAT32 lacks
@@ -311,6 +334,9 @@ At most 512 folders can be open at once in the system (`FILE_MAX_DIR_HANDLE_CONF
 `applog`, `dri/card0`, `dri/renderD128`, `input/event0`, `input/event1`,
 `snd/controlC0`, `snd/pcmC0D0p`, `fuse`, and one block node for each disk and
 partition. `/sys/block` describes the same disks.
+
+`stdin`, `stdout`, `stderr` and `fd` are links into `/proc/self/fd`. Shells need
+them for `<(command)`.
 
 Every node has an owner and a mode, and `VFS_Access.c` enforces them. Disks
 belong to root with mode 0600. A terminal in `/dev/pts` belongs to whoever opened

@@ -9,7 +9,7 @@ driver_module_init(const driver_binary_t *kernel_api)
         └─► returns const driver_module_descriptor_t *   (NULL: not usable here)
 ```
 
-The ABI is in `Module/DriverBinary.h`, version 2.8. The major version changes
+The ABI is in `Module/DriverBinary.h`, version 4.1. The major version changes
 when existing modules stop working, the minor version when something is added.
 
 ## Resident code

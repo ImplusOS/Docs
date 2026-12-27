@@ -56,7 +56,7 @@ thread and is **run again from the start** when it wakes. So:
   `write()` on a pipe does.
 - A timeout is stored as a deadline, not as a remaining time.
 
-Waiters use `Core/Syscall/Poll_Wait.c` (poll, epoll and per-pipe channels),
+Waiters use `Core/Syscall/Poll_Wait.c` (poll, epoll, `wait4()` and per-pipe channels),
 `Syscall_Futex.c` or `Core/Sync/WaitQueue.c`. Read the wait generation
 *before* checking the condition, or a wake-up between the two is lost.
 
@@ -114,6 +114,9 @@ A process counts as ended when its teardown is complete, but its last thread
 may still be on a processor for a moment. `process_wait_child()` then reports
 `settling`, and the caller waits 1 ms, even with `WNOHANG`. Without that, a
 parent woken by `SIGCHLD` or by the descriptor would find no child.
+
+`execve()` keeps the signal mask and the signals that are ignored. Caught signals
+go back to their default. `/proc/<pid>/status` shows the sets.
 
 A signal that is ignored, or whose default is to do nothing, does not disturb a
 blocked call. Otherwise the call ends with `EINTR`, or is run again if the
@@ -324,6 +327,9 @@ that to wait.
 and gives a number for the object behind it. `fstat()` and `/proc/<pid>/fd` both
 use it, so a pipe has the same number in both.
 
+`epoll` refuses plain files and folders with `EPERM`, as they never become ready.
+`poll()` accepts them.
+
 An `epoll` entry belongs to a pair: the open file and the number it was added
 under. A `dup()` of a descriptor is therefore a second entry. Both go when the
 last descriptor for the file closes, as on Linux.
@@ -347,6 +353,26 @@ opened read-only.
 Native programs share one set of numbers, so `file_dup2()` cannot give a child
 its own descriptor 0. To talk to a Linux program through pipes, start it with
 `process_spawn_with_stdio()`, which fills entries 0 to 2 of the child's table.
+
+### Pipes
+
+`kernel_pipe_t` in `Core/Syscall/Syscall_File.c` serves `pipe()` and named pipes
+(`mkfifo()`). A pipe holds 64 KiB; `F_SETPIPE_SZ` sets it from 4 KiB to 1 MiB. A
+write of up to 4096 bytes is never mixed with another one.
+
+A named pipe is a node in a filesystem that has no data of its own. The kernel
+finds the pipe that belongs to an open node by its path, so all programs that
+open the name share one pipe. It goes when the last one closes it.
+
+`open()` of a named pipe waits until the other side is there. The call is run
+again from the start after each wake-up, so what the thread has done so far is in
+`g_pipe_openings`: its end is already counted, which is what lets the other side
+go on. Any other system call of that thread first drops the entry
+(`syscall_file_abandon_opening()`), which covers a signal that ended the wait. A
+reader sees the end of the file only after a writer has been there.
+
+Opening `/proc/self/fd/N`, `/dev/fd/N` or `/dev/stdin` of a pipe gives the end
+that the flags ask for.
 
 ## IPC
 
