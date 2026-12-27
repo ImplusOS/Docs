@@ -104,6 +104,12 @@ out in the submodule with its own submodules, then run
 the two versions differ. Follow the 4.1 LTS branch for security fixes; it is
 maintained until March 2029.
 
+### uACPI
+
+`Vendor/Library/uacpi` has no build of its own. The Makefile of
+`Kernel/Source/Drivers/Power/ACPI` compiles its sources into the module, without
+our extra warnings. It is pinned to a release.
+
 ## The boot image
 
 `Tools/fat_image.py` makes a GPT disk with one FAT32 EFI System Partition at

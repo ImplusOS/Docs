@@ -53,6 +53,7 @@ with their own repositories under <https://github.com/ImplusOS>.
 | `Vendor/Library/mbedtls/` | yes | Mbed TLS, pinned to a release of the 4.1 LTS branch; has submodules of its own |
 | `Vendor/Library/mbedtls-config/` | no | Which parts of Mbed TLS are built |
 | `Vendor/Library/mbedtls-generated/` | no | Files Mbed TLS generates for a release, and `update.sh` that fetches them |
+| `Vendor/Library/uacpi/` | yes | uACPI, the interpreter for the firmware's ACPI programs |
 | `Vendor/Header/` | no | `stb_image.h`, `stb_truetype.h` |
 | `Vendor/LinuxRuntime/` | no | Locked list of Debian packages and the scripts that stage them |
 | `Tools/fat_image.py` | no | Builds and verifies boot images |

@@ -298,7 +298,7 @@ Numbers are in `Core/Syscall/Syscall.h` and dispatch is in
 | 200–219 | System information, DRM, evdev, raw disks, boot font |
 | 220–236 | AF_UNIX, audio, CPU usage, priority |
 | 250–254, 260–261 | Shutdown, memory totals, debug information |
-| 262–293 | Wi-Fi, kernel log, shared-memory descriptors, spawn with environment, disk and GPU usage, file information and owner, network configuration, sound volume, spawn with standard descriptors, uid of an AF_UNIX peer, volumes, firewall |
+| 262–295 | Wi-Fi, kernel log, shared-memory descriptors, spawn with environment, disk and GPU usage, file information and owner, network configuration, sound volume, spawn with standard descriptors, uid of an AF_UNIX peer, volumes, firewall, sleep, display power |
 
 Errors are negative `os_status_t` values (`Include/Kernel/Status.h`), chosen to
 equal negative errno values.
@@ -452,6 +452,38 @@ RTC module's time if one loads. The kernel log line
 
 `Core/Process/ProcessTimers.c` has `setitimer`, `alarm` and `timer_create`. The
 CPU-time clocks of a thread and a process count the time they really ran.
+
+## Power
+
+`Core/Power/PowerManager.c` is a kernel worker thread. It runs the work of the
+[ACPI module](Driver_Module_Guide.md#power-acpi), keeps the last state of
+batteries, temperatures and lid, and puts the computer to sleep.
+
+- **Sleep** is suspend-to-idle: filesystems are written, every other thread is
+  held (`PROCESS_STOPPED_SLEEP`), the display is switched off and the CPUs idle.
+  Firmware sleep states (S3) are not used, so devices keep their state and it
+  works the same on both CPUs. A key, the mouse, a button, the lid or the alarm
+  in `/sys/class/rtc/rtc0/wakealarm` ends it.
+- **The monotonic clock goes on during sleep.** Linux stops it. A program that
+  waits for a time sees the time as passed when the computer wakes.
+- **Events reach the desktop as keys** (`KEY_POWER`, `KEY_SLEEP`, `KEY_WAKEUP`,
+  `KEY_LID_CLOSED`, `KEY_LID_OPENED`). The kernel decides nothing about them:
+  what a button does is a setting of the user.
+- **Heat is the exception.** Two readings in a row at the critical temperature
+  turn the computer off, whatever the programs do.
+- **Turning off** from the desktop sends `SIGTERM` to Linux programs and waits up
+  to three seconds. Linux's `reboot()` does not, because its caller has already
+  done so. The firmware's method is tried first, then the kernel's own.
+- There is no control of CPU frequency.
+
+| File | Contents |
+|---|---|
+| `/sys/power/state`, `mem_sleep` | Write `mem` or `freeze` to sleep; returns after waking |
+| `/sys/class/power_supply/*` | Batteries and mains, names and units as in Linux |
+| `/sys/class/thermal/*` | Temperatures and trip points |
+| `/sys/class/rtc/rtc0/wakealarm` | Alarm in seconds, `+N` from now |
+
+Only uid 0 may write to them (`Core/VFS/SysPower.c`).
 
 ## Configuration
 

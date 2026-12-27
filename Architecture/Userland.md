@@ -82,7 +82,7 @@ port 22 in the firewall.
 | File | Settings |
 |---|---|
 | `/home/.implusos.conf` | `keyboard`, `timezone`, `display`, `scale`, `language`. The sign-in screen uses them |
-| `~/.config/implusos/desktop.conf` | The same, plus `mode`, `volume`, `muted`, `ime`, `wallpaper`, `lock_after_minutes`, `reduce_motion`. Replaces the machine's values |
+| `~/.config/implusos/desktop.conf` | The same, plus `mode`, `volume`, `muted`, `ime`, `wallpaper`, `lock_after_minutes`, `display_off_minutes`, `power_button` (`off`, `sleep`, `nothing`), `reduce_motion`. Replaces the machine's values |
 
 A program that changes a setting saves the file and calls
 `settings_announce()`. The window manager reads the file again and sends
@@ -123,6 +123,20 @@ theme.
 
 When the scale or the resolution changes, the window manager moves and shrinks
 windows that no longer fit, and corrects the next size an application asks for.
+
+### Sleep, power button, battery
+
+`Core/WM_Power.c`. Closing the lid, the sleep key and "Sleep" in the Start menu
+lock the screen, draw the lock screen and then call `system_sleep()`. The order
+matters: what is on the screen when the computer falls asleep is what appears
+first when it wakes. Users without a password are not locked.
+
+The power button turns the computer off unless the setting says otherwise,
+because a virtual machine's host presses it to shut the guest down. The sign-in
+screen handles the same keys.
+
+With a battery, the taskbar shows its charge (the mean of several batteries)
+and warns once at 10 %. `API/Source/Power.h` reads it from `/sys`.
 
 ### Shortcuts
 

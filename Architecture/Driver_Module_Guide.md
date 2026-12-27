@@ -9,7 +9,7 @@ driver_module_init(const driver_binary_t *kernel_api)
         └─► returns const driver_module_descriptor_t *   (NULL: not usable here)
 ```
 
-The ABI is in `Module/DriverBinary.h`, version 4.1. The major version changes
+The ABI is in `Module/DriverBinary.h`, version 4.2. The major version changes
 when existing modules stop working, the minor version when something is added.
 
 ## Resident code
@@ -44,6 +44,7 @@ when existing modules stop working, the minor version when something is added.
 | `ImplusOS_Generic_Display_Driver` | Display | 90 |
 | `UDF_Driver`, `FAT32_Driver`, `ISO9660_Driver`, `ExtFS_Driver`, `FatVolume_Driver` | Filesystem | 99, 100, 100, 110, 111 |
 | `CMOS_RTC_Driver` | RTC | 100 |
+| `ACPI_Driver` | Power | 120 |
 
 ## How a module is started
 
@@ -145,6 +146,27 @@ card. `set_rx_callback()` gives the callback and `first_card`, the number the
 manager has given to the driver's first card: pass `first_card` + own number
 with each frame.
 
+### Power (ACPI)
+
+`Power/ACPI/` runs the firmware's own programs (AML) with the uACPI interpreter
+from `Vendor/Library/uacpi`, compiled into the module. A computer without ACPI,
+or without this module, works as before; only the functions below are missing.
+
+| File | Role |
+|---|---|
+| `ACPI_Driver.c` | Start, `driver_power_t` |
+| `Host.c`, `Firmware.h` | What uACPI needs from us: memory, locks, interrupts, a work queue |
+| `EmbeddedController.c` | The small controller many laptops keep battery and lid behind |
+| `EventDevice.c` | Generic event device: events without the PC's fixed registers, as on arm64 |
+| `Buttons.c`, `Supplies.c`, `ThermalZones.c` | Power and sleep button, lid; batteries and mains; temperatures |
+
+- **AML may wait, interrupt handlers may not.** A handler only puts work in the
+  queue and calls `power_work_ready()`. The kernel's power thread calls
+  `run_work()`, so all AML after the start runs in that one thread.
+- **`connect_line()`** gives an interrupt that is not PCI's to a handler. The
+  line starts masked. `legacy_line()` translates an old ISA number, because the
+  firmware may have moved it.
+
 ### Kernel functions a module can use
 
 | Group in `driver_binary_t` | Contents |
@@ -157,6 +179,7 @@ with each frame.
 | `disk` | Raw sectors by disk number, for filesystems |
 | `fs` | Read files, for example firmware |
 | `bus` | Report devices found on a bus |
+| `platform` (4.2) | ACPI root table, interrupt lines that are not PCI, waiting inside the driver's own thread, power events |
 | `hal`, `io`, `system`, `dbg` | CPU operations, port I/O, CPU count, serial log |
 
 The ungrouped fields repeat some of these for older modules.

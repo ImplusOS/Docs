@@ -89,3 +89,16 @@ it. The icon (putty.png) is the 48x48 image of PuTTY's windows/putty.ico.
 
 License file:
 Docs/OSS_License/LICENSEFILE/PuTTY
+
+uACPI 7.0.0
+
+Copyright (c) 2022-2026 Daniil Tatianin
+
+Licensed under the MIT License.
+See:
+https://github.com/uACPI/uACPI
+
+Compiled into the ACPI_Driver module.
+
+License file:
+Docs/OSS_License/LICENSEFILE/uACPI
