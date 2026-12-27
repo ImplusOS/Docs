@@ -92,6 +92,29 @@ pending once; real-time signals queue with their data. `SIGSTOP` and the termina
 stop signals stop every thread of the process, `SIGCONT` resumes them, and the
 parent sees both through `wait4()`.
 
+**Descriptors for processes.** A pid is used again after a while, so a program
+that keeps one can hit the wrong process. `Core/Process/ProcessHandle.c` gives a
+process or thread a handle with its own serial number. The slot in the process
+table holds one reference, and `reset_process_slot()` notes the exit status in
+the handle and lets go of the slot. From then on the handle answers `ESRCH`, also
+when the pid is in use again.
+
+| State | `poll()` | Signals |
+|---|---|---|
+| Running | Nothing | Delivered |
+| Ended, not collected | Readable | Accepted without effect |
+| Collected | Readable and hung up | `ESRCH` |
+
+`Compat/Linux/Linux_ProcessHandle.c` has the system calls: `pidfd_open()`,
+`pidfd_send_signal()`, `pidfd_getfd()` and the `ioctl()` calls. `CLONE_PIDFD`,
+`waitid(P_PIDFD)`, `setns()`, `SO_PEERPIDFD`, `SO_PASSPIDFD` and fanotify use the
+same handles.
+
+A process counts as ended when its teardown is complete, but its last thread
+may still be on a processor for a moment. `process_wait_child()` then reports
+`settling`, and the caller waits 1 ms, even with `WNOHANG`. Without that, a
+parent woken by `SIGCHLD` or by the descriptor would find no child.
+
 A signal that is ignored, or whose default is to do nothing, does not disturb a
 blocked call. Otherwise the call ends with `EINTR`, or is run again if the
 handler was installed with `SA_RESTART` and the call allows it.
@@ -296,6 +319,10 @@ Native programs and Linux programs share one kernel table, split into ranges:
 Linux programs too, and reads on them block. A read of 0 bytes from an
 `inotify` descriptor also waits, and then answers `EINVAL`; programs in Go use
 that to wait.
+
+`syscall_file_kind()` names the kind of a descriptor that is not a plain file,
+and gives a number for the object behind it. `fstat()` and `/proc/<pid>/fd` both
+use it, so a pipe has the same number in both.
 
 An `epoll` entry belongs to a pair: the open file and the number it was added
 under. A `dup()` of a descriptor is therefore a second entry. Both go when the

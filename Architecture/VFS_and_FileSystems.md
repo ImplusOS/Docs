@@ -362,10 +362,10 @@ paths and drops the one that was used longest ago. Handles do not survive a
 restart.
 
 **Differences from Linux.** Two hard links to one file are two objects. A started
-program reports its close event at once, not when it ends. There are no
-descriptors for processes (`FAN_REPORT_PIDFD`), no mount events, no filesystem
-error events and no audit records: these flags answer `EINVAL`. Limits: 256
-groups, 128 for one user, 65536 marks and 16384 queued events for a group.
+program reports its close event at once, not when it ends. There are no mount
+events, no filesystem error events and no audit records: these flags answer
+`EINVAL`. Limits: 256 groups, 128 for one user, 65536 marks and 16384 queued
+events for a group.
 
 ## Consistency
 
