@@ -350,7 +350,7 @@ At most 512 folders can be open at once in the system (`FILE_MAX_DIR_HANDLE_CONF
 
 `null`, `zero`, `full`, `random`, `urandom`, `tty`, `console`, `ptmx`, `pts/`, `kmsg`,
 `applog`, `dri/card0`, `dri/renderD128`, `input/event0`, `input/event1`,
-`snd/controlC0`, `snd/pcmC0D0p`, `fuse`, and one block node for each disk and
+`snd/controlC0`, `snd/pcmC0D0p`, `fuse`, `tpm0` if there is a TPM, and one block node for each disk and
 partition. `/sys/block` describes the same disks.
 
 `stdin`, `stdout`, `stderr` and `fd` are links into `/proc/self/fd`. Shells need

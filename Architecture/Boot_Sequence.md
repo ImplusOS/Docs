@@ -16,8 +16,9 @@ partition, and installs them as a UEFI configuration table
 
 **Boot manager** (`BootManager/Source/UEFI/BootManager_UEFI.c`):
 
-1. Clears the screen and draws the logo and a line with the machine's name.
-2. Loads the font; the kernel and init use the same copy.
+1. Reads the list of files it may load (`BootTrust.c`, [below](#files-that-may-be-loaded)).
+2. Clears the screen and draws the logo and a line with the machine's name.
+   Loads the font; the kernel and init use the same copy.
 3. Works out the boot partition and which controller it is on.
 4. Loads `/Kernel/Kernel_Main.ELF` at a random address
    ([Memory and Hardening](Memory_and_Hardening.md#kaslr)).
@@ -26,6 +27,46 @@ partition, and installs them as a UEFI configuration table
 6. Reads the firmware clock, calls `ExitBootServices()` and enters the kernel.
    On arm64 it first drops from EL2 to EL1 if needed
    (`AArch64Trampoline.c`).
+
+The kernel's memory is allocated as `EfiLoaderCode`, and the boot manager asks
+the firmware to let it run (`EFI_MEMORY_ATTRIBUTE_PROTOCOL`). The kernel starts on
+the firmware's page tables, and strict firmware does not run `EfiLoaderData`.
+
+### Files that may be loaded
+
+`/Kernel/Manifest.efi` holds one line `SHA-256  path` for each file in
+`/Kernel` and `/BootManager` and for init. `Tools/boot_manifest.py` writes it for
+every image. The file is a UEFI program that does nothing, with the lines in its
+section `.hashes`. The boot manager gives it to the firmware's `LoadImage()` and
+never starts it. So the firmware itself checks the signature with its keys, and
+records the program in the TPM (PCR 4); we need no code for signatures.
+
+| | Secure Boot on | Secure Boot off |
+|---|---|---|
+| List missing, changed or not signed | The boot stops | The boot goes on, without a list |
+| Kernel or a preloaded module is not in the list, or differs | The boot stops and names the file | The file's hash goes into PCR 9 |
+| Logo or font differs | It is not used | PCR 9 |
+| Module loaded on demand differs | The kernel refuses it (`Core/Hardening/BootTrust.c`) | PCR 9 |
+| Init differs | Panic "The first program is not signed" | PCR 9 |
+
+If a hash cannot be recorded, the kernel closes the TPM until the next start.
+Programs other than init are not in the list. They are protected only by the
+encryption of the disk. The BIOS path has no list and passes zeros.
+
+### Your own Secure Boot keys
+
+1. `gmake signing_keys` makes PK, KEK and db in `Keys/`. Git ignores this
+   directory. Whoever has `Keys/db.key` can sign a system your computer starts.
+2. Build the image. The loader, the boot manager and the list are signed
+   (needs `osslsigncode`), and the keys to install are put in `/EFI/Keys`.
+3. In the firmware's settings, clear the Secure Boot keys ("setup mode").
+4. Start the image and press E when the boot manager asks. The computer restarts,
+   and from then on starts only what is signed with your keys. Turn Secure Boot
+   on in the firmware if it is not.
+
+This also removes the makers' keys, so other systems, and cards whose firmware is
+signed by their maker, may no longer start. The firmware's settings can bring the
+old keys back.
 
 ## 2. BIOS path (x86_64)
 
@@ -59,6 +100,7 @@ together**; a mismatched pair hangs or halts.
 | `FontData*` | System font |
 | `Kaslr*`, `Kernel{Slide,VirtBase,PhysBase}` | Where the kernel is |
 | `BootWallClock` | Time read from the firmware |
+| `Manifest*`, `SecureBoot`, `Uefi` | The list of files that may be loaded, and whether it is enforced |
 
 ## 4. Kernel phases
 
@@ -125,11 +167,37 @@ read. If the partition is missing, init waits for it and looks again.
 The kernel, the drivers and init exist twice. A change to them has to go to both
 places; the ones in the start partition are used.
 
+#### Opening the disk with the TPM
+
+"Open by itself" in the settings makes the computer's TPM 2.0 keep a second key.
+It needs UEFI. `DiskTpm.c` makes a random 32-byte key, adds it to the LUKS header
+as a slot of its own, and stores it sealed in a LUKS token named `implusos-tpm2`.
+The TPM gives the key back only while these registers have the same values:
+
+| PCR | Changes when |
+|---|---|
+| 4 | The loader, the boot manager or the list of files changes |
+| 7 | Secure Boot is switched or its keys change |
+| 9 | A loaded file is not in the list |
+| 11 | Init has opened the disk |
+
+Init adds a fixed value to PCR 11 right after it opened the disk, before it starts
+any other program. So no program can ask the TPM for the key later. If the TPM
+refuses, init says that the start configuration has changed, asks for the
+passphrase and seals a new key for the new state.
+
+- After an update of the boot files the passphrase is needed once.
+- The TPM does not protect against somebody who takes the running computer or
+  listens to the wires between a separate TPM chip and the processor. There is no
+  PIN.
+- `cryptsetup` ignores the token and opens the disk with the passphrase.
+
 ## When the boot stops
 
 | Symptom | Look at |
 |---|---|
 | Hangs at the logo with no serial output | Kernel and `BOOTMANAGER.EFI` from different builds |
 | "Disk Protocol initialization failed" | Storage module missing from `/Kernel/Driver/`, or a controller with no driver |
+| "Secure Boot is on, but this file is not signed or was changed" | The named file differs from `/Kernel/Manifest.efi`; `Kernel/Manifest.efi` itself means there is no valid list |
 | "Userland ELF not found or unreadable" | The boot partition mounted, but `/Userland/Userland.ELF` is missing |
 | Panic with addresses | Symbolize them ([Memory and Hardening](Memory_and_Hardening.md#reading-a-panic)) |

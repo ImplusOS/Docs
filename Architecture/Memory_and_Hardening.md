@@ -425,6 +425,11 @@ After adding a system call or a driver, build once with
 - The kernel is built with `-fstack-protector-strong`. The guard value is
   changed twice during boot (`Core/Hardening/StackProtector.c`).
 - `Core/Random/Random.c` supplies random numbers.
+- With Secure Boot on, the kernel starts only listed modules and init
+  ([Boot Sequence](Boot_Sequence.md#files-that-may-be-loaded)).
+- `Core/Hardening/TPM.c` owns the TPM. `/dev/tpm0` can be opened by one program at
+  a time, only by root. A command is written in one piece, and its answer must be
+  read before the next. There is no resource manager (`/dev/tpmrm0`).
 
 ## Users and permissions
 
@@ -491,6 +496,8 @@ works. Nothing is started in a sandbox unless the user asks for it.
 
 ## Known gaps
 
-- Files are not encrypted. Whoever has the disk can read them.
+- Files are not encrypted unless the disk was encrypted at installation.
+- Secure Boot covers the kernel, its modules and init. A root user can still
+  change applications.
 - Programs of one user are not protected from each other, except where a browser
   uses its own sandbox.

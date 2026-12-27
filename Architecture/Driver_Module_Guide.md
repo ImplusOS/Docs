@@ -9,7 +9,7 @@ driver_module_init(const driver_binary_t *kernel_api)
         └─► returns const driver_module_descriptor_t *   (NULL: not usable here)
 ```
 
-The ABI is in `Module/DriverBinary.h`, version 4.2. The major version changes
+The ABI is in `Module/DriverBinary.h`, version 4.3. The major version changes
 when existing modules stop working, the minor version when something is added.
 
 ## Resident code
@@ -45,6 +45,7 @@ when existing modules stop working, the minor version when something is added.
 | `UDF_Driver`, `FAT32_Driver`, `ISO9660_Driver`, `ExtFS_Driver`, `FatVolume_Driver` | Filesystem | 99, 100, 100, 110, 111 |
 | `CMOS_RTC_Driver` | RTC | 100 |
 | `ACPI_Driver` | Power | 120 |
+| `TPM_Driver` | TPM | 130 |
 
 ## How a module is started
 
@@ -167,6 +168,14 @@ or without this module, works as before; only the functions below are missing.
   line starts masked. `legacy_line()` translates an old ISA number, because the
   firmware may have moved it.
 
+### TPM
+
+`Security/TPM/` moves commands to a TPM 2.0 and answers back (`driver_tpm_t`). The
+ACPI table `TPM2` says how to reach it: `TIS.c` for the register interface of
+separate chips, `CRB.c` for the command buffer of TPMs inside the processor or
+firmware. On arm64 the address comes from the ACPI device `MSFT0101`. Start
+methods that call an ACPI function (2 and 8) are not supported.
+
 ### Kernel functions a module can use
 
 | Group in `driver_binary_t` | Contents |
@@ -179,7 +188,7 @@ or without this module, works as before; only the functions below are missing.
 | `disk` | Raw sectors by disk number, for filesystems |
 | `fs` | Read files, for example firmware |
 | `bus` | Report devices found on a bus |
-| `platform` (4.2) | ACPI root table, interrupt lines that are not PCI, waiting inside the driver's own thread, power events |
+| `platform` (4.2) | ACPI root table, other ACPI tables and the memory of an ACPI device (4.3), interrupt lines that are not PCI, waiting inside the driver's own thread, power events |
 | `hal`, `io`, `system`, `dbg` | CPU operations, port I/O, CPU count, serial log |
 
 The ungrouped fields repeat some of these for older modules.

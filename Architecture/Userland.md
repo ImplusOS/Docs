@@ -51,6 +51,7 @@ on `/run/session.broker` while somebody is signed in (`API/Source/Broker.h`,
 | Add a user, save the machine's settings, set the clock | No |
 | Switch to the sign-in screen without signing out | No |
 | Connect or eject a volume, open an encrypted one with its passphrase | No |
+| Change the passphrase of a disk, let the TPM open the system disk | No, the passphrase |
 
 The kernel tells loginui the uid of the caller. After three wrong passwords it
 makes that user wait. Volumes that are connected belong to the user on the

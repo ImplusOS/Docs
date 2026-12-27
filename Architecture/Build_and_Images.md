@@ -51,6 +51,7 @@ Keep `llvm` and `lld` at matching versions. `shared-mime-info` provides
 | `linux_runtime_stage` | The Debian runtime under `Build/x86_64/LinuxRuntime/stage` |
 | `edk2_bootloader`, `edk2_bootmanager` | The UEFI programs |
 | `recovery_build` | The installer's init program |
+| `signing_keys` | Your own Secure Boot keys in `Keys/`; see [Boot Sequence](Boot_Sequence.md#your-own-secure-boot-keys) |
 | `image_livecd` | `Image/ImplusOS-$ARCH-LiveCD.img` |
 | `image` | `Image/ImplusOS-$ARCH-InstallMedia.img` |
 | `verify_image` | Checks the image's GPT and FAT32 |
@@ -123,7 +124,8 @@ the image with the tree and fails the build if a file is missing.
 ```
 /EFI/BOOT/        BOOTAA64.EFI or BOOTX64.EFI, BOOTMANAGER.EFI
 /BootManager/     Boot logo and font
-/Kernel/          Kernel_Main.ELF
+/Kernel/          Kernel_Main.ELF, Manifest.efi (files that may be loaded)
+/EFI/Keys/        Secure Boot keys, if the image is signed
 /Kernel/Driver/   Modules loaded at every boot, DriverDB.txt, Firmware/
 /Kernel/Driver/OnDemand/   Modules loaded when their device appears
 /Userland/        Userland.ELF (init) and one directory per application
@@ -136,6 +138,8 @@ the image with the tree and fails the build if a file is missing.
   it may hold personal data and logins.
 - **An existing image is updated in place.** Only changed files are copied, and
   files that left the tree are removed. User data stays.
+- **Do not replace the kernel, a module or init by hand** in a signed image. The
+  list would not match. Build the image again.
 - **FAT32 limits apply.** The tool refuses names that differ only by case,
   non-ASCII names and files of 4 GiB or more.
 - **x86_64 images also boot from a legacy BIOS.** The boot code is stored
