@@ -115,12 +115,18 @@ may still be on a processor for a moment. `process_wait_child()` then reports
 `settling`, and the caller waits 1 ms, even with `WNOHANG`. Without that, a
 parent woken by `SIGCHLD` or by the descriptor would find no child.
 
-`execve()` keeps the signal mask and the signals that are ignored. Caught signals
-go back to their default. `/proc/<pid>/status` shows the sets.
+`execve()` keeps the signal mask, the signals that are ignored and the ones that
+are pending. Caught signals go back to their default. `/proc/<pid>/status` shows the sets.
 
 A signal that is ignored, or whose default is to do nothing, does not disturb a
 blocked call. Otherwise the call ends with `EINTR`, or is run again if the
 handler was installed with `SA_RESTART` and the call allows it.
+
+A signal wakes a thread that sleeps. One that arrives after a call has looked for
+signals but before the thread is asleep finds nothing to wake. So
+`process_schedule_on_syscall()` looks once more, with the process table locked,
+when a sleeping thread is about to leave the processor. Threads that sleep in
+place with `process_park_current()` look for signals themselves.
 
 ### Tracing (`ptrace`)
 
@@ -387,9 +393,38 @@ that the flags ask for.
   Datagram and sequenced-packet sockets keep message boundaries: `write`,
   `writev` and `sendmsg` each send one message however many parts they gather,
   and one read takes one message. A message larger than the 32 KiB buffer gives
-  `EMSGSIZE`.
+  `EMSGSIZE`. See "Local sockets" below.
 - **Shared memory** (`Core/Memory/SharedMemory.c`): window buffers and Linux
   memfds.
+
+### Local sockets
+
+A datagram socket needs no connection. `sendto()` names the receiver, each
+message carries the sender's name, and `connect()` only sets a default receiver
+that may be changed or removed. A receiver that is connected to another socket
+refuses the message with `EPERM`. There is no end of file: a datagram socket whose
+peer has gone just receives nothing more.
+
+**Names.**
+
+- For Linux programs `bind()` makes a socket node in the filesystem, and
+  `connect()` and `sendto()` need write permission on it. The name is taken until
+  the node is removed, so a second `bind()` gives `EADDRINUSE`. A rename moves the
+  name with the node. A filesystem that cannot hold such a node, like FAT32,
+  gets only the name inside the kernel.
+- A node without a socket behind it answers `ECONNREFUSED`, a missing one
+  `ENOENT`.
+- Abstract names may contain any byte, also zero. The kernel table holds text, so
+  `linux_encode_abstract()` stores such bytes with an escape character.
+- Native programs keep the older rule: binding a name again replaces the socket.
+
+**When a socket is writable.** `POLLOUT` is reported when a quarter of the buffer
+is free, for messages half of it and a free message slot. With any free byte
+counting as room, a sender with a larger message would wake, fail and poll again
+without rest.
+
+A message whose descriptors do not fit in the receiver's control buffer sets
+`MSG_CTRUNC`, and the descriptors are closed.
 
 ## Graphics, sound, terminals
 

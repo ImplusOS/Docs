@@ -207,6 +207,15 @@ other side would go on sending to nobody. A reset that arrives after the other
 side had finished gives `EPIPE` for a write and end of file for a read; at any
 other time it gives `ECONNRESET`.
 
+**Before `accept()`.** A connection that the other side closes or resets while it
+waits in the listener's queue stays there. `accept()` returns it, and the program
+reads the data that came before the end. `getpeername()` on a connection that is
+closed answers `ENOTCONN`, also while there is data left to read; TLS libraries
+use that to tell the two cases apart.
+
+Urgent data is not supported: `MSG_OOB` answers `EOPNOTSUPP`, and
+`SO_OOBINLINE` is remembered without effect.
+
 ## Sockets
 
 There are 1024 sockets. A socket belongs to every process that holds a

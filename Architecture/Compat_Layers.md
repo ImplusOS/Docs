@@ -151,8 +151,8 @@ Set these in the program's environment:
 ## The Linux runtime
 
 `Vendor/LinuxRuntime/` turns Debian packages into the `/usr`, `/lib64` and `/etc`
-files on the image: glibc, X.Org, GTK 3, Mesa, ALSA, Wine, fonts and
-certificates.
+files on the image: glibc, X.Org, GTK 3, Mesa, ALSA, Wine, fonts, certificates
+and the names of network services (`/etc/services`, `/etc/protocols`).
 
 | File | Purpose |
 |---|---|
