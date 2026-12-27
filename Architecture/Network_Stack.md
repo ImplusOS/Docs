@@ -49,8 +49,8 @@ the protocols.
 protocols: a port in `Ethernet/Ethernet.c`, found by its interface index. ARP
 keeps its entries for each interface apart.
 
-`ethernet_main()` is `eth0`, or the bridge `eth0` belongs to. IPv6, neighbour
-discovery and IGMP work on this interface only.
+`ethernet_main()` is `eth0`, or the bridge `eth0` belongs to. IGMP works on this
+interface only.
 
 `Route.c` has up to 256 IPv4 routes, the longest prefix first and then the
 lowest metric. A route has an origin, which decides who removes it:
@@ -116,8 +116,7 @@ The address and the state of the main interface belong to the DHCP client.
 Changing them answers `EOPNOTSUPP`. On the other cards an address set by hand
 wins: the DHCP client leaves the card alone until the address is removed.
 
-**Not there:** policy routing (`ip rule`), VLANs, and IPv6 on tunnels and on
-cards other than the main one.
+**Not there:** policy routing (`ip rule`) and VLANs.
 
 ## Forwarding and sharing the connection
 
@@ -199,13 +198,43 @@ Rules that follow from this:
   (`tcp_uses_address()`, `udp_uses_address()`, `raw_uses_address()`). Do not store a number anywhere
   else for long.
 
+**Link-local addresses.** `fe80::1` on `eth0` and `fe80::1` on `eth1` are two
+machines. Inside the stack the bytes 2 and 3 of such an address, and of a group
+with interface or link range (`ff01::`, `ff02::`), hold the index of the
+interface. Each pair of address and interface so has its own number, and TCP and
+UDP need not know about it.
+
+- `net_address_intern_on()` puts the index in, `net_address_get()` leaves it out.
+  Code outside `Network/IPv6/` uses only these two. `sin6_scope_id` comes from
+  `net_address_interface()`.
+- The functions ending in `_scoped` show the inner form. It must never reach a
+  packet or a program.
+- Without `sin6_scope_id` the interface the socket is bound to is meant, or the
+  main one. Linux refuses `connect()` in that case.
+
+**Interfaces.** Every interface has its own addresses, neighbours, routers and
+MTU. `ipv6_follow()` compares the state of an interface with what IPv6 knows of
+it; `Interface.c` calls it after a change and a timer once a second. Ethernet
+interfaces (cards, TAPs, bridges) configure themselves. A tunnel has only the
+addresses a program gives it, unlike on Linux, where it also gets a link-local
+one. When an interface goes down its IPv6 addresses and routes go, as on Linux.
+Below an MTU of 1280 there is no IPv6 on it.
+
+**Routes.** `ipv6_route_find()` asks three places and takes the longest prefix,
+then the lowest metric: `Route6.c` has the routes programs made (up to 64),
+`IPv6.c` the networks of addresses set by hand, `NDP.c` what routers announced.
+Announced routes have metric 256 and 1024, plus the interface index if it is not
+the main one, so the first card stays the way out.
+
 **Configuration.** `IPv6/NDP.c` asks for routers when the link comes up and
 takes the prefix, the router, the MTU and the DNS servers from the answer. The
 link-local address comes from the MAC address. Every other address ends in a
 random number made at link-up, so a site cannot recognise the machine by its
 MAC address. An address is used one second after the check for duplicates; on a
 conflict a new random number is made. There is no DHCPv6 and no redirect
-handling.
+handling. Programs add addresses and routes through netlink (`ip -6 addr`,
+`ip -6 route`), on the main interface too. Netlink sockets are not told about
+changes of IPv6 addresses.
 
 **Sending.** While a neighbour's MAC address is unknown up to four packets wait
 for it. After three unanswered requests the program gets `EHOSTUNREACH`. With no
