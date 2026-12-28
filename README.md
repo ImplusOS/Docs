@@ -22,6 +22,12 @@ Start with the overview, then read the document for the part you are changing.
 | [Compatibility Layers](Architecture/Compat_Layers.md) | Linux system-call ABIs, the x86_64/AArch64 translator, the Linux runtime |
 | [Userland](Architecture/Userland.md) | Init, sessions, window manager, UI toolkit, applications, libc |
 
+## Design
+
+| Document | Covers |
+|---|---|
+| [デザイン言語](Design/DesignLanguage.md) | Colours, type, spacing, components, desktop behaviour and wording (in Japanese) |
+
 ## Licenses
 
 [`OSS_License/LICENSE`](OSS_License/LICENSE) lists the third-party software

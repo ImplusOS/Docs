@@ -167,12 +167,16 @@ A program that changes a setting saves the file and calls
 | `Core/` | Main loop, state, display |
 | `Compositor/` | Drawing with the CPU, or with the GPU through virgl; damage tracking; wallpaper |
 | `IPC/` | Requests from applications |
-| `UI/` | Desktop, taskbar, Start menu, notifications, Wi-Fi, volume and input panels |
+| `UI/` | Desktop, taskbar, Start menu, context menus, notifications, Wi-Fi, volume and input panels |
 | `IME/` | Japanese input: composition and candidate window |
 | `Lock/` | Lock screen |
 | `Shot/` | Screenshots |
 | `Linux/` | Desktop entries |
 | `Animation/`, `Decoration/`, `Font/`, `Input/`, `SceneGraph/`, `Theme/` | As named |
+
+Colours, type, spacing, component behaviour and wording follow the design
+language in [`Design/DesignLanguage.md`](../Design/DesignLanguage.md) (in
+Japanese). Its values are in `API/Source/Theme.h`.
 
 Applications draw into a shared-memory buffer and tell the window manager when
 it changes. Messages are defined in `API/Source/WM_Protocol.h`; use the
@@ -182,6 +186,34 @@ theme.
 
 When the scale or the resolution changes, the window manager moves and shrinks
 windows that no longer fit, and corrects the next size an application asks for.
+
+### Desktop
+
+The desktop shows the applications of `desktop.icons`, the contents of
+`~/Desktop` and the trash.
+
+| File | Task |
+|---|---|
+| `UI/WM_DesktopItems.c` | What is on the desktop and in which cell |
+| `UI/WM_Desktop.c` | Drawing, selection, dragging, renaming, keys |
+| `UI/WM_Menu.c` | The context menu that all parts of the shell use |
+| `UI/WM_ShellMenu.c` | Menus of windows, the taskbar and Start menu entries |
+| `SceneGraph/WM_Arrange.c` | Window halves, maximising, showing the desktop |
+
+- **Layout.** `~/.config/implusos/desktop.layout` has lines of the form
+  `hide|key`, `add|key` and `at|column|row|key`. The key is `app:` with path and
+  argument, `file:` with a name, or `trash`. Until the user moves something, no
+  `at` lines are written and the icons fill the columns in order. After that all
+  positions are kept. An item without a cell, or whose cell is not on the screen
+  any more, gets the first free one.
+- **Changes from outside** are found by listing `~/Desktop` every two seconds,
+  and more often just after the desktop itself has started a task.
+- **Trash and paste run in the file manager**, started without a window by
+  `--trash=` and `--paste=` (`API/Source/FileTasks.h`). The window manager must
+  not block on a long copy, and there is one implementation of the trash. The
+  file manager reports only failures.
+- **Drawing.** The icons are the lowest layer of the scene. With the GPU they
+  are part of the background texture, and only the changed rectangle is sent.
 
 ### Sleep, power button, battery
 
@@ -203,10 +235,15 @@ and warns once at 10 %. `API/Source/Power.h` reads it from `/sys`.
 |---|---|
 | Meta | Start menu |
 | Meta+E, Meta+I, Meta+L | Files, settings, lock |
+| Meta+D | Show the desktop, and bring the windows back |
+| Meta+←/→, Meta+↑/↓ | Window to the left or right half; maximise, step down |
 | Meta+Ctrl+←/→ | Other desktop; with Shift, take the window along |
 | Print, Meta+Shift+S | Screenshot of the screen, of an area. Saved in `~/Pictures` |
 | Meta and +, -, 0 | Magnify the screen, shrink, back to normal |
 | Hankaku/Zenkaku, Alt+` | Japanese input on or off |
+
+While the desktop has the focus: arrows, Enter, F2 (rename), F5, Delete (trash),
+Ctrl+A/C/X/V, the menu key and Esc. Clicking the wallpaper gives it the focus.
 
 The magnifier keeps the point under the pointer in place, so mouse positions
 need no conversion.
@@ -380,8 +417,18 @@ void _start(void)
 }
 ```
 
-- `UI.h` has windows, widgets, layout and modal dialogs. Take colours, font
-  sizes and corner radii from `Theme.h`.
+- `UI.h` has windows, widgets, layout, modal dialogs and the drawing of buttons,
+  input fields and menus. Take colours, font sizes, spacing and corner radii from
+  `Theme.h`; when to use which is in the
+  [design language](../Design/DesignLanguage.md).
+- `TextFace.c` draws all text with FreeType from
+  `Resource/Fonts/NotoSansJP-Variable.ttf` of the window manager, in the weights
+  300, 400, 500 and 600. If that file is missing it uses the Regular font of the
+  boot manager, without weights. The boot manager, the recovery environment and
+  init read only the Regular font, because they use `stb_truetype`, which
+  ignores variations and would show the thinnest weight. Linux programs get both.
+- `FileKind.c` decides the kind, name and colour of a file for the file manager,
+  the desktop and `XdgOpen`.
 - Add a `.desktop` file to the window manager's `Resource/Applications/` to put
   the program in the Start menu.
 - A new `.c` file in `API/Source/` must be added in two places: the top-level
