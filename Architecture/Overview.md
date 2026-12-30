@@ -56,7 +56,7 @@ with their own repositories under <https://github.com/ImplusOS>.
 | `Vendor/Library/uacpi/` | yes | uACPI, the interpreter for the firmware's ACPI programs |
 | `Vendor/Header/` | no | `stb_image.h`, `stb_truetype.h` |
 | `Vendor/LinuxRuntime/` | no | Locked list of Debian packages and the scripts that stage them |
-| `Tools/fat_image.py` | no | Builds and verifies boot images |
+| `Tools/fat_image.sh` | no | Builds and verifies boot images with `sgdisk`, `mkfs.fat` and mtools |
 | `Makefile` | no | Top-level build |
 | `Build/`, `Image/` | ignored | Build output, finished images |
 

@@ -21,14 +21,14 @@ without `--recurse-submodules` needs
 | `aarch64-elf-gcc`, `x86_64-elf-gcc` and binutils | Kernel, drivers, userland |
 | `nasm` | x86_64 assembly |
 | EDK2 at `~/edk2` with BaseTools built; `clang` and `lld` | The UEFI programs. Change with `EDK2_DIR`, `EDK2_TOOLCHAIN` (`CLANGDWARF`), `EDK2_TARGET` (`RELEASE`) |
-| `mtools`, `python3` | Disk images |
+| `gptfdisk` (`sgdisk`), `dosfstools` (`mkfs.fat`, `fsck.fat`), `mtools`, `python3` | Disk images (GPT, FAT32, copying files); `python3` also writes the boot file list |
 | `curl`, `shasum` or `sha256sum` | Fetching Debian packages and applications |
 | QEMU | Running the images |
 
 On macOS:
 
 ```bash
-brew install make nasm mtools llvm lld shared-mime-info \
+brew install make nasm mtools gptfdisk dosfstools llvm lld shared-mime-info \
   aarch64-elf-gcc aarch64-elf-binutils x86_64-elf-gcc x86_64-elf-binutils
 git clone --recurse-submodules https://github.com/tianocore/edk2.git ~/edk2
 make -C ~/edk2/BaseTools
@@ -113,13 +113,28 @@ our extra warnings. It is pinned to a release.
 
 ## The boot image
 
-`Tools/fat_image.py` makes a GPT disk with one FAT32 EFI System Partition at
-sector 2048. It needs no root access and no loop devices.
+`Tools/fat_image.sh` makes a GPT disk with one FAT32 EFI System Partition at
+sector 2048, with ordinary tools only: `sgdisk` writes the GPT, `mkfs.fat`
+formats the partition in place (`--offset`), and mtools copies the files. It
+needs no root access and no loop devices. On Linux, install the `gptfdisk`,
+`dosfstools` and `mtools` packages.
 
 The files are copied with mtools. mtools 4.0.49 sometimes stores a long name
-with `+` and similar characters replaced by `_`, for the same input, so
-`restore_names()` renames such entries afterwards. The check at the end compares
-the image with the tree and fails the build if a file is missing.
+with `+` and similar characters replaced by `_`, for the same input, so the
+script renames such entries back with `mren` afterwards. The check at the end
+(`sgdisk -v`, `fsck.fat` on the extracted partition, and a listing comparison
+with the tree) fails the build if a file is missing or the layout is off.
+
+To write an image to a USB stick, `dd` it over the device as usual, then run
+`sgdisk -e` on the device. The backup GPT sits at the end of the image file;
+on a stick larger than the image it is no longer on the last sector, and some
+firmware rejects a GPT in that state and does not offer the stick for boot at
+all. `sgdisk -e` moves the backup header and table to the end of the stick:
+
+```bash
+dd if=Image/ImplusOS-$ARCH-LiveCD.img of=/dev/rdiskN bs=4m conv=fsync  # macOS; adjust per OS
+sgdisk -e /dev/rdiskN
+```
 
 ```
 /EFI/BOOT/        BOOTAA64.EFI or BOOTX64.EFI, BOOTMANAGER.EFI
@@ -203,6 +218,14 @@ kernel log goes to the terminal.
   third-party tap, such as `milesbuckton/qemu-virgl`). It runs under HVF.
 - **x86_64** uses `OVMF_CODE_4M.fd` in the repository root if it is there, and
   Homebrew's EDK2 firmware otherwise. On an Apple silicon Mac it is emulated
-  and slow.
+  and slow. The macOS QEMU build used for it (the startergo tap's `qemu`) needs
+  symbols such as `virgl_renderer_create_handle_for_scanout` from
+  `libvirglrenderer` that the milesbuckton tap's `virglrenderer` — the one
+  `qemu-virgl` pulls in — does not have. With that library installed the
+  emulator aborts at startup with a dyld "Symbol not found" error, before any
+  window opens. Install the startergo tap's `virglrenderer` instead
+  (`brew uninstall virglrenderer && brew install
+  startergo/virglrenderer/virglrenderer`); it also provides every symbol
+  `qemu-virgl` needs, so arm64 keeps working.
 - **Linux hosts** use KVM, which needs a guest of the host's own CPU type.
   Override `QEMU_ACCEL` for the other one.

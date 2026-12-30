@@ -78,7 +78,7 @@ old keys back.
 
 Boot errors on this path go to COM1 only. The sector numbers appear in three
 places that must change together: `Stage2_Constants.inc`, `BIOS_Handoff.h` and
-`Tools/fat_image.py`.
+`Tools/fat_image.sh`.
 
 int 13h does not say which controller a disk is on, so `BootDriveType` is
 `UNKNOWN` and the kernel looks for the disk that has the boot partition.
