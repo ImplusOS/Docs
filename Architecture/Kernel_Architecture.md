@@ -1,6 +1,6 @@
 # Kernel Architecture
 
-One ELF64 image (`Kernel_Main.ELF`) with loadable driver modules. All paths
+One ELF64 image (`Kernel.elf`) with loadable driver modules. All paths
 below are under `Kernel/Source/`.
 
 ## CPU abstraction
@@ -605,6 +605,7 @@ Only uid 0 may write to them (`Core/VFS/SysPower.c`).
 | `OS_CONFIG_KPTI`, `OS_CONFIG_KPTI_PCID` | 1 (automatic), 0 |
 | `KERNEL_COW_FORK` | 1 |
 | `OS_CONFIG_BOOT_FADE`, `OS_CONFIG_BOOT_FADE_MS` | 1, 420 |
+| `OS_CONFIG_VERBOSE_LOG`, `OS_CONFIG_LOG_ON_SCREEN` | 1, 1 (see [Detailed log](#detailed-log)) |
 | `OS_CONFIG_LOG_FILE_MAX_BYTES` | 512 KiB, then `Kernel.log.old` |
 | `OS_CONFIG_LINUX_I386_WINDOW_BASE`, `_SIZE` | 0x08000000, 256 MiB |
 | `OS_CONFIG_ARM64_USER_HIGH_WINDOW_MB`, `_4G_WINDOW_MB` | 1024, 256 |
@@ -623,3 +624,32 @@ Only uid 0 may write to them (`Core/VFS/SysPower.c`).
 | `/dev/kmsg`, `/dev/applog` | Kernel log and launch log, for programs |
 | `/proc/memdebug`, `/proc/taskdebug` | Reading them prints a memory or task report on the serial port |
 | `Core/Debug/FlightRec.c` | Record of recent events; off unless built with `-DFLIGHT_REC=1` |
+
+### Detailed log
+
+`klog(tag, format, ...)` in `Debug/Log/KernelLog.h` writes one line with the time
+since the start, for example:
+
+```
+[    0.726238] nvme: namespace 1: 131072 blocks of 512 bytes
+```
+
+Drivers reach it through `driver_log()`
+([Driver Module Guide](Driver_Module_Guide.md#kernel-functions-a-module-can-use)).
+`Debug/Log/BootReport.c` writes what the firmware, memory, processors and screens
+look like.
+
+- The time is 0 until the `timer` phase has finished.
+- The lines go to the serial port, `/dev/kmsg`, `/Kernel.log` and, until the first
+  program starts, the screen.
+- `Debug/Printf/Printf.c` draws the screen. It starts after the `heap` phase, or in
+  `display_init` if the firmware gave no framebuffer, and first shows what was
+  logged before. When the screen is full the lower half moves up.
+- `OS_CONFIG_LOG_ON_SCREEN=0` shows the logo, the spinner and the fade instead, and
+  no text.
+- `klog()` does not write to the file itself: a disk driver may call it while it
+  holds the lock that writing needs. `serial_flush_log_file()` does that after each
+  boot phase and after each check for new devices.
+- A boot writes about 14 KiB. A real serial port at 115200 baud needs a little over
+  a second for that. `-DOS_CONFIG_VERBOSE_LOG=0` in `EXTRA_KERNEL_CFLAGS` turns the
+  lines off.

@@ -339,18 +339,21 @@ The panic log prints `kernel base`. For an address inside the kernel:
 link address = address - kernel base + 0xFFFFFFFF80000000
 ```
 
-Look that up in `Build/$ARCH/Kernel/Kernel_Main.ELF.sym`, for example with
+Look that up in `Build/$ARCH/Kernel/Kernel.elf.sym`, for example with
 `aarch64-elf-addr2line -f -e` or `x86_64-elf-nm -n`. Use the file from the same
 build as the running kernel.
 
 ### Crash reports
 
-`kernel_panic()` draws the screen first and then writes `/Crash.log`: the
-reason, the CPU, the program and the last 64 KiB of the kernel log
-(`Debug/Panic/CrashLog.c`). The file is created at full size during boot, so
-that a crash only overwrites it. The other CPUs keep running until the report is
-written, or for 3 seconds, because one of them may hold a lock that the write
-needs. If the crashed CPU itself holds such a lock, no report is saved.
+`kernel_panic()` does not draw a screen of its own. It writes the reason and the
+kernel base to the log. While the kernel starts, the log is on the screen, so the
+reason is too; later the screen keeps its last picture.
+
+Then it saves `/Crash.log`: the reason, the CPU, the program and the last 64 KiB
+of the kernel log (`Debug/Panic/CrashLog.c`). The file is created at full size
+during boot, so that a crash only overwrites it. The other CPUs keep running until
+the report is written, or for 3 seconds, because one of them may hold a lock that
+the write needs. If the crashed CPU itself holds such a lock, no report is saved.
 
 The next boot renames a report to `/Crash.log.old` and says so in the log.
 
@@ -421,7 +424,7 @@ selects the mode:
 After adding a system call or a driver, build once with
 `EXTRA_KERNEL_CFLAGS=-DOS_CONFIG_USER_GUARD=1`, use the feature and look for
 `[guard]` in the log. `link=` and `caller=` are addresses in
-`Kernel_Main.ELF.sym`. A CPU without SMAP or PAN runs without the guard.
+`Kernel.elf.sym`. A CPU without SMAP or PAN runs without the guard.
 
 ## Devices and memory (IOMMU)
 

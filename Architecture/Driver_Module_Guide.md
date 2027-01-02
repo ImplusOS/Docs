@@ -9,7 +9,7 @@ driver_module_init(const driver_binary_t *kernel_api)
         └─► returns const driver_module_descriptor_t *   (NULL: not usable here)
 ```
 
-The ABI is in `Module/DriverBinary.h`, version 4.6. The major version changes
+The ABI is in `Module/DriverBinary.h`, version 4.8. The major version changes
 when existing modules stop working, the minor version when something is added.
 
 ## Resident code
@@ -38,6 +38,7 @@ when existing modules stop working, the minor version when something is added.
 | `USB_Driver` (OHCI, UHCI, EHCI, XHCI, HID, mass storage) | USB | 30 |
 | `VirtIOBlk_Driver`, `NVMe_Driver`, `AHCI_Driver`, `ATA_Driver` | Block | 40, 41, 42, 43 |
 | `PS2_Driver` | Input | 40 |
+| `I2CHID_Driver` (touchpads of laptops) | Input | 41 |
 | `VirtIOSound_Driver`, `HDA_Driver`, `AC97_Driver` | Audio | 43, 44, 45 |
 | `VirtIONet_Driver` | NIC | 50 |
 | `WiFi_Driver` (PCI, experimental), `AIC8800_Driver` (USB, on demand) | NIC | 55 |
@@ -74,7 +75,7 @@ For devices that are rarely present:
 1. List the module in `Manifest/OnDemand.txt`. The build puts it in
    `/Kernel/Driver/OnDemand/`, which the boot manager does not read.
 2. Map its device IDs to it in `Manifest/DriverDB.txt`:
-   `usb:vid=A69C=AIC8800_Driver.ELF`, optionally with `,pid=....`
+   `usb:vid=A69C=AIC8800_Driver.elf`, optionally with `,pid=....`
 3. Give the descriptor `bus_matches` and a `probe()`.
 
 When a bus reports a device, `BusRegistry` first offers it to loaded modules
@@ -93,7 +94,7 @@ include ../../Module.mk
 ```
 
 The build finds the directory by itself, compiles every `.c` file in it and
-produces `Example_Driver.ELF`. A small block driver has this shape:
+produces `Example_Driver.elf`. A small block driver has this shape:
 
 ```c
 #include "Drivers/Module/DriverBinary.h"
@@ -122,7 +123,7 @@ static const driver_module_descriptor_t g_module = {
     .version = DRIVER_DESCRIPTOR_VERSION,
     .kind = DEVICE_TYPE_BLOCK,
     .load_priority = 46u,
-    .deps = { "PCI_Driver.ELF", NULL },
+    .deps = { "PCI_Driver.elf", NULL },
     .driver_api = &g_storage,
     .shutdown = example_shutdown,
 };
@@ -160,6 +161,7 @@ or without this module, works as before; only the functions below are missing.
 | `Host.c`, `Firmware.h` | What uACPI needs from us: memory, locks, interrupts, a work queue |
 | `EmbeddedController.c` | The small controller many laptops keep battery and lid behind |
 | `EventDevice.c` | Generic event device: events without the PC's fixed registers, as on arm64 |
+| `I2cDevices.c` | HID devices on I2C: switches them on and says where they are |
 | `Buttons.c`, `Supplies.c`, `ThermalZones.c` | Power and sleep button, lid; batteries and mains; temperatures |
 
 - **AML may wait, interrupt handlers may not.** A handler only puts work in the
@@ -168,6 +170,60 @@ or without this module, works as before; only the functions below are missing.
 - **`connect_line()`** gives an interrupt that is not PCI's to a handler. The
   line starts masked. `legacy_line()` translates an old ISA number, because the
   firmware may have moved it.
+
+### Keyboards and touchpads of laptops
+
+The keyboard of nearly every laptop is a PS/2 keyboard. The touchpad is on I2C in
+newer ones and on PS/2 in older ones.
+
+| Folder | Role |
+|---|---|
+| `Input/PS2/` | `Controller.c` the two ports, `Keyboard.c`, `Pointer.c` mice, `Synaptics.c` Synaptics touchpads |
+| `Input/I2CHID/` | `Bus.c` the DesignWare I2C controller of Intel and AMD processors, `Device.c` the HID over I2C protocol, `ReportDescription.c` what the reports of a device mean |
+| `Input/Touch/` | `Touchpad.c` turns fingers into pointer movement, clicks and scrolling; both modules compile it in |
+
+**PS/2.**
+
+- **A byte belongs to the port its status bit names.** While the driver waits for
+  the answer of the pointer, keys go on to the keyboard queue.
+- **Ports are not tested and the controller does not test itself.** Some laptops
+  answer wrongly or stop after it. A device is there if it takes a command.
+- **A keyboard that does not answer is used anyway**, as soon as a key arrives.
+- **A pointer plugged in later** announces itself with `AA 00`. Nothing is sent to
+  an empty port, because that would disturb the keyboard.
+- Touchpads by other makers than Synaptics work as the mouse they pretend to be:
+  pointer and buttons, and whatever scrolling their firmware does itself.
+
+**I2C.** The ACPI driver finds devices with the ID `PNP0C50`, switches on their power
+and passes on the address, the controller and its bus timing
+(`service.i2c_hid_device()`). The module has a worker that starts the device, asks
+it for finger reports and then reads them.
+
+- **It asks, it does not wait for interrupts.** The interrupt of a touchpad goes
+  through a GPIO controller that differs with every processor generation. A device
+  without news answers with length 0. It is asked about 120 times a second while
+  touched and about 50 times a second otherwise.
+- **Without known timing the clock of the controller is assumed to be the fastest
+  one made.** The bus is then slower than possible, never too fast.
+- Not supported: touchscreens, keyboards on I2C, I2C controllers that are not
+  DesignWare (arm64 laptops), and AMD's controllers shared with the security
+  processor (`AMDI0019`).
+
+**Gestures.** All lengths are in micrometres, so they feel the same on every pad.
+
+| Gesture | Result |
+|---|---|
+| One finger | Pointer, faster the faster the finger |
+| Two fingers up or down | Scrolling; the content follows the fingers |
+| Tap with one, two or three fingers | Left, right or middle button |
+| Tap, then touch again and move | Drag |
+| Press with one, two or three fingers | Left, right or middle button |
+| Press in the lower right corner | Right button, on pads without buttons of their own |
+
+Changes of the buttons are at least 32 ms apart, because the window manager reads
+all waiting events at once and looks only at the last state of the buttons.
+Events carry `DRIVER_MOUSE_FLAG_TOUCHPAD`. `InputManager.c` drops them for 0.3 s
+after a key, except for modifier keys, so that the palm does not move the pointer.
 
 ### TPM
 
@@ -207,11 +263,57 @@ controller's `*_bulk_part()` sends one part:
 | OHCI | 2 KiB | QEMU stops the controller after 33 packets of one endpoint in a frame |
 | UHCI | 16 packets | Fits in one frame |
 
+**EHCI.** A PC often has two EHCI controllers, each with its own sockets. The
+driver starts up to four and numbers their ports one after the other, so port 8
+can be the second port of the second controller. It remembers which controller
+each USB address belongs to.
+
+- A port that does not become enabled after two resets has a full- or low-speed
+  device. It is given to the companion controller (UHCI or OHCI), and the log
+  says so. Without companions, the log says "it cannot be reset".
+- After a reset ends, the port register is not written until the port is
+  enabled. Writing back a 0 in the enable bit would turn the port off.
+- A controller with 64-bit addresses, as in real PCs, uses queue heads of 68 bytes
+  and transfer descriptors of 52 bytes. QEMU's controller has only 32-bit
+  addresses and never touches the extra fields, so a wrong size shows only on
+  real hardware.
+- The controller writes to a queue head while it is in the list. The driver
+  starts a transfer by filling the inactive descriptor at the end of the queue,
+  and changes a queue head only after `queue_reset()` has taken it out of the list.
+- The packet size of endpoint 0 is 64 for every high-speed device. With a smaller
+  value a real controller stops at the first long packet (babble, bit 4 of the
+  descriptor); QEMU does not check it. `-trace usb_ehci_qh_fields` prints the size
+  that each queue head has.
+- An interrupt transfer stays in the queue until the device has something to
+  say. Cancelling it after a short wait loses key presses.
+
+**When a device does not answer.** A new device listens at address 0. If it
+does not take an address, its port is turned off, because a second device at
+address 0 on the same controller would answer at the same time and fail too. The
+log line before "the device does not take an address" has the controller's own
+state: `setup` and `end` (on EHCI `first` and `last`, for any failed transfer, at
+most 12 per controller) are descriptors, `queue` is the queue head. Low-speed devices are marked with "slow".
+
+**OHCI and UHCI.** QEMU does not check these rules; real hardware does:
+
+- Every transfer to a low-speed device carries the low-speed bit
+  (`usb_device_is_slow()`).
+- The first read of a device is 8 bytes, because its packet size is not known yet.
+  UHCI needs one descriptor for each packet.
+- The OHCI port register has a different meaning for writing. Bit 9 reads as "low
+  speed" and turns the port's power off when written, so a value that was read is
+  never written back.
+- The keyboard's interrupt transfers have a queue of their own, apart from disks.
+
+Full- and low-speed devices behind a high-speed hub need split transactions,
+which the EHCI driver does not have. OHCI, UHCI and xHCI start only the first
+controller of their kind.
+
 ### Kernel functions a module can use
 
 | Group in `driver_binary_t` | Contents |
 |---|---|
-| `timer` | Sleep, ticks, monotonic and real time |
+| `timer` | Sleep (also works with interrupts off, then it spins), ticks, monotonic and real time |
 | `mem` | Heap, DMA memory, `virt_to_phys`, `memcpy`, `memset` |
 | `hw` | PCI configuration, device memory (`map_mmio_range`, write-combining variant) |
 | `pci` | Device list, BARs, capabilities, bus mastering, MSI-X, interrupts |
@@ -221,6 +323,8 @@ controller's `*_bulk_part()` sends one part:
 | `bus` | Report devices found on a bus |
 | `platform` (4.2) | ACPI root table, other ACPI tables and the memory of an ACPI device (4.3), interrupt lines that are not PCI, waiting inside the driver's own thread, power events, large memory for devices (4.4), `frames_waiting()` for network cards (4.5), `random_bytes()` for keys (4.6) |
 | `hal`, `io`, `system`, `dbg` | CPU operations, port I/O, CPU count, serial log |
+| `log` (4.7) | One line in the detailed log, see below |
+| `service` (4.8) | A thread for the module, asked for in `init()` and started at the end of the boot; HID devices on I2C |
 
 The ungrouped fields repeat some of these for older modules.
 
@@ -228,6 +332,19 @@ The ungrouped fields repeat some of these for older modules.
 APIC on x86_64, and through the GICv2m frame that the ACPI interrupt table names
 on arm64. A machine with only an ITS has no such frame. The call then returns -1,
 so a driver must also work without interrupts.
+
+**Log lines.** Write with the `driver_log()` macro. It does nothing on a kernel
+older than 4.7:
+
+```c
+driver_log(g_api, "nvme", "namespace %u: %llu blocks of %u bytes", id, blocks, size);
+```
+
+The kernel adds the time and the line end. Say what was found and, for every way
+`init` can fail, why it failed. Failures that are tried again must be logged once
+or a limited number of times. The call is safe while the driver holds its own locks.
+Programs can read the log through `/dev/kmsg`, so do not write kernel addresses,
+serial numbers, keys or network names; addresses of device registers are fine.
 
 ### Rules
 

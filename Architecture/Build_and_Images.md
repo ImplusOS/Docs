@@ -44,7 +44,7 @@ Keep `llvm` and `lld` at matching versions. `shared-mime-info` provides
 | Target | Result |
 |---|---|
 | `all` | Boot programs, kernel, drivers, libraries, applications, init |
-| `kernel` | `Build/$ARCH/Kernel/Kernel_Main.ELF`, and `.ELF.sym` with symbols |
+| `kernel` | `Build/$ARCH/Kernel/Kernel.elf`, and `.elf.sym` with symbols |
 | `driver_build`, `driver_stage` | Driver modules; the second also copies them to the staging directory |
 | `app_build` | Every `Userland/Application/*` with a Makefile and no `.nobuild` file |
 | `vendor_libs` | FreeType and Mbed TLS |
@@ -64,7 +64,7 @@ Keep `llvm` and `lld` at matching versions. `shared-mime-info` provides
 | Variable | Default | Effect |
 |---|---|---|
 | `IMAGE_REBUILD` | unset | `1` builds the image from scratch instead of updating it |
-| `IMAGE_FREE_MB` | 8192 (arm64), 4096 (x86_64) | Free space left on the image; the file is sparse |
+| `IMAGE_FREE_MB` | 30000 | Free space added to the built files; the file is sparse. A changed value also resizes an existing image |
 | `LINUX_RUNTIME_TRANSLATED` | `1` | `0` leaves the x86_64 Linux runtime out of arm64 images |
 | `STEAM` | `1` on arm64 | Whether Steam's installer is fetched and shipped |
 | `AUTOSTART` | empty | Programs init starts at boot, for test images |
@@ -79,6 +79,22 @@ Keep `llvm` and `lld` at matching versions. `shared-mime-info` provides
 Make does not track flags. After changing `Kernel/Source/Config/Arch.mk` or
 `EXTRA_KERNEL_CFLAGS`, delete `Build/$ARCH/Kernel` first.
 
+Two slow steps run only when needed:
+
+- The UEFI programs are built again when a file in `BootLoader`, `BootManager`,
+  `Library/Source` or `Vendor/Header`, or the EDK2 checkout, is newer. If they
+  start to include files from elsewhere, add the directory to `EDK2_SOURCES`.
+  EDK2 then decides itself which files to compile. Its `CLANGDWARF` settings
+  record the included headers only for RISC-V, so `BootManager.inf` sets
+  `DEPS_FLAGS`. Without it a change in `BootInfo.h` leaves old object files with
+  the old layout. Listing headers in `[Sources]` does not replace it.
+  After changing `EDK2_TARGET` or `EDK2_TOOLCHAIN`, delete
+  `Build/$ARCH/Loader` and `Build/$ARCH/BootManager`.
+- The Debian runtime is staged again when its scripts, lock files, package cache
+  or fonts, or the stage itself, differ from the last time
+  (`Vendor/LinuxRuntime/stage-key.sh`). To force it, delete
+  `Build/x86_64/LinuxRuntime/stage/.stage-key`.
+
 Objects of `Userland/API/Source/` do not notice changed headers. After changing a
 structure in one, delete the `.o` files under `Build/$ARCH/Userland` before
 `app_build`, or applications disagree about its layout.
@@ -90,7 +106,7 @@ structure in one, delete the `.o` files under `Build/$ARCH/Userland` before
 | `Build/$ARCH/Loader/BOOT{AA64,X64}.EFI` | UEFI loader |
 | `Build/$ARCH/BootManager/BOOTMANAGER.EFI` | UEFI boot manager |
 | `Build/x86_64/BIOS/*.BIN` | BIOS stage 1, stage 2 and boot manager |
-| `Build/Modules/$ARCH/<name>/<name>.ELF` | Driver modules |
+| `Build/Modules/$ARCH/<name>/<name>.elf` | Driver modules |
 | `Build/$ARCH/Userland/<app>/` | Each application and its resources |
 | `Build/$ARCH/IMAGE_ROOT/` | The tree the last image was made from |
 | `Build/$ARCH/InstallPayload/` | What the installer writes |
@@ -122,8 +138,15 @@ needs no root access and no loop devices. On Linux, install the `gptfdisk`,
 The files are copied with mtools. mtools 4.0.49 sometimes stores a long name
 with `+` and similar characters replaced by `_`, for the same input, so the
 script renames such entries back with `mren` afterwards. The check at the end
-(`sgdisk -v`, `fsck.fat` on the extracted partition, and a listing comparison
-with the tree) fails the build if a file is missing or the layout is off.
+(`sgdisk -v`, `fsck.fat`, and a listing comparison with the tree) fails the
+build if a file is missing or the layout is off.
+
+An image has thousands of files and may be tens of gigabytes, so the script
+starts no process per file and never copies the partition. `fsck.fat` cannot
+start at an offset; it gets a copy-on-write clone of the image whose sector 0 is
+the FAT boot sector, with the sectors before the partition counted as reserved.
+The clone is next to the image and is deleted afterwards. On a filesystem without
+clones it is a real copy for that time.
 
 To write an image to a USB stick, `dd` it over the device as usual, then run
 `sgdisk -e` on the device. The backup GPT sits at the end of the image file;
@@ -139,11 +162,11 @@ sgdisk -e /dev/rdiskN
 ```
 /EFI/BOOT/        BOOTAA64.EFI or BOOTX64.EFI, BOOTMANAGER.EFI
 /BootManager/     Boot logo and font
-/Kernel/          Kernel_Main.ELF, Manifest.efi (files that may be loaded)
+/Kernel/          Kernel.elf, Manifest.efi (files that may be loaded)
 /EFI/Keys/        Secure Boot keys, if the image is signed
 /Kernel/Driver/   Modules loaded at every boot, DriverDB.txt, Firmware/
 /Kernel/Driver/OnDemand/   Modules loaded when their device appears
-/Userland/        Userland.ELF (init) and one directory per application
+/Userland/        Userland.elf (init) and one directory per application
 /bin/ /etc/ /usr/ /lib64/  Shell, configuration, Linux runtime
 /home/            Created by the running system
 ```
@@ -153,6 +176,17 @@ sgdisk -e /dev/rdiskN
   it may hold personal data and logins.
 - **An existing image is updated in place.** Only changed files are copied, and
   files that left the tree are removed. User data stays.
+- **Changing `IMAGE_FREE_MB` resizes an existing image** at the next build, and
+  the files in it stay. It gets the size that a new image would get: the built
+  files plus `IMAGE_FREE_MB`. Files of the user take their space from that, so an
+  image in use has less free. The setting is stored in `.implusos-manifest`, so
+  the size changes only when the setting does.
+  The FAT is in front of the data and has to grow too, so the image is copied to
+  a new file, which needs the space of the old image on the host for a moment.
+  Clusters keep their numbers. The old file is replaced only if `fsck.fat` finds
+  the same files and clusters in the new one. An image does not shrink while
+  files are stored in the part that would be cut off; the build says so and goes
+  on. The build stops if a program such as QEMU has the image open.
 - **Do not replace the kernel, a module or init by hand** in a signed image. The
   list would not match. Build the image again.
 - **FAT32 limits apply.** The tool refuses names that differ only by case,

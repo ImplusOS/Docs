@@ -25,7 +25,7 @@ go to the layer of the calling process. A layer is a `compat_layer_t`
 (`CompatTypes.h`).
 
 If the program is a 64-bit ELF for the other CPU, `process_foreign_translator()`
-loads `/Userland/Translator/x86_64.ELF` or `aarch64.ELF` in its place and gives
+loads `/Userland/Translator/x86_64.elf` or `aarch64.elf` in its place and gives
 it the program to run.
 
 ## The Linux layer

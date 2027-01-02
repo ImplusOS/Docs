@@ -20,9 +20,9 @@ partition, and installs them as a UEFI configuration table
 2. Clears the screen and draws the logo and a line with the machine's name.
    Loads the font; the kernel and init use the same copy.
 3. Works out the boot partition and which controller it is on.
-4. Loads `/Kernel/Kernel_Main.ELF` at a random address
+4. Loads `/Kernel/Kernel.elf` at a random address
    ([Memory and Hardening](Memory_and_Hardening.md#kaslr)).
-5. Loads every `.ELF` file in `/Kernel/Driver/`, at most 32
+5. Loads every `.elf` file in `/Kernel/Driver/`, at most 32
    (`MAX_LOADED_FILES`). `OnDemand/` is not read here.
 6. Reads the firmware clock, calls `ExitBootServices()` and enters the kernel.
    On arm64 it first drops from EL2 to EL1 if needed
@@ -80,8 +80,9 @@ Boot errors on this path go to COM1 only. The sector numbers appear in three
 places that must change together: `Stage2_Constants.inc`, `BIOS_Handoff.h` and
 `Tools/fat_image.sh`.
 
-int 13h does not say which controller a disk is on, so `BootDriveType` is
-`UNKNOWN` and the kernel looks for the disk that has the boot partition.
+int 13h does not say which controller a disk is on, and no boot-storage
+identity is passed on this path, so the kernel looks for the disk that has
+the boot partition.
 
 ## 3. `BOOT_INFO`
 
@@ -94,13 +95,17 @@ together**; a mismatched pair hangs or halts.
 |---|---|
 | `MemoryMap*` | UEFI memory map (built from E820 on BIOS) |
 | `FrameBuffer*`, `*Resolution`, `PixelsPerScanLine` | Screen |
-| `PartitionStartLBA`, `BootDriveType`, `BootStorage*` | Boot disk, with its PCI address and port when known |
+| `PartitionStartLBA`, `BootStorage*` | Boot disk, with its PCI address, port and namespace when known |
 | `AcpiRsdp*` | ACPI tables |
 | `LoadedFiles[]`, `LoadedFileCount` | Preloaded driver modules |
 | `FontData*` | System font |
 | `Kaslr*`, `Kernel{Slide,VirtBase,PhysBase}` | Where the kernel is |
 | `BootWallClock` | Time read from the firmware |
 | `Manifest*`, `SecureBoot`, `Uefi` | The list of files that may be loaded, and whether it is enforced |
+
+The kernel does not need to know what kind of controller the boot disk is on.
+It uses the identity above when it matches a block device, and otherwise
+probes each block device for a bootable filesystem at `PartitionStartLBA`.
 
 ## 4. Kernel phases
 
@@ -125,11 +130,11 @@ turns on the MMU first. `kernel_main()` sets up serial output, copies
 | 10 | `input_init` | Keyboard and mouse |
 | 11 | `disk_io_init` | Finds the boot disk; panics if there is none |
 | 12 | `fs_init` | Mounts filesystems; panics if none mounts |
-| 13 | `display_init` | Chooses the display driver, redraws the logo |
+| 13 | `display_init` | Chooses the display driver, shows the log or redraws the logo |
 | 14 | `process_manager` | Process table |
 | 15 | `kernel_services` | IPC, file descriptors |
-| 16 | `boot_handoff_anim` | Fades the boot screen out (`OS_CONFIG_BOOT_FADE`) |
-| 17 | `userland_elf` | Loads `/Userland/Userland.ELF` |
+| 16 | `boot_handoff_anim` | Fades the boot screen out (`OS_CONFIG_BOOT_FADE`), unless the log is on the screen |
+| 17 | `userland_elf` | Loads `/Userland/Userland.elf` |
 | 18 | `driver_module_deferred` | Retries unclaimed devices, starts NIC and audio modules |
 | 19 | `audio_network_init` | Audio, network stack |
 
@@ -138,7 +143,8 @@ be read from disk only after phase 12, which is why devices without a preloaded
 driver are remembered and retried in phase 18.
 
 Each phase is timed. Native programs read the times with
-`SYSCALL_GET_BOOT_PROFILE_ENTRY`, and the task manager shows them. From phase 12
+`SYSCALL_GET_BOOT_PROFILE_ENTRY`, and the task manager shows them. They are also in the
+[detailed log](Kernel_Architecture.md#detailed-log), with what each phase found. From phase 12
 on the serial log is also written to `/Kernel.log`.
 
 ## 5. Init
@@ -199,5 +205,5 @@ passphrase and seals a new key for the new state.
 | Hangs at the logo with no serial output | Kernel and `BOOTMANAGER.EFI` from different builds |
 | "Disk Protocol initialization failed" | Storage module missing from `/Kernel/Driver/`, or a controller with no driver |
 | "Secure Boot is on, but this file is not signed or was changed" | The named file differs from `/Kernel/Manifest.efi`; `Kernel/Manifest.efi` itself means there is no valid list |
-| "Userland ELF not found or unreadable" | The boot partition mounted, but `/Userland/Userland.ELF` is missing |
+| "Userland ELF not found or unreadable" | The boot partition mounted, but `/Userland/Userland.elf` is missing |
 | Panic with addresses | Symbolize them ([Memory and Hardening](Memory_and_Hardening.md#reading-a-panic)) |

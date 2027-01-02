@@ -25,7 +25,7 @@ programs such as Chromium, Firefox and Wine.
 │  Process · Memory · VFS · IPC · Network · DRM · Sound · TTY       │
 │                                                                   │
 │  Drivers/Module: module loader, registries, per-class managers    │
-│    └ *.ELF modules: PCI USB block display input NIC audio FS RTC  │
+│    └ *.elf modules: PCI USB block display input NIC audio FS RTC  │
 │                                                                   │
 │  Arch/x86_64 | Arch/arm64 behind arch_ops_t and the HAL headers   │
 ├───────────────────────────────────────────────────────────────────┤
@@ -105,7 +105,7 @@ QEMU is the reference machine. Both CPUs boot to the desktop there.
 | Bus | PCI; USB through OHCI, UHCI, EHCI and XHCI |
 | Storage | AHCI, NVMe, ATA, VirtIO block, USB mass storage |
 | Display | VirtIO GPU (2D, and 3D through virgl), Intel Gen9, UEFI/VBE framebuffer |
-| Input | PS/2, USB HID |
+| Input | PS/2 keyboards, mice and Synaptics touchpads, I2C touchpads, USB HID |
 | Network | VirtIO net, AIC8800 USB Wi-Fi, an experimental PCI Wi-Fi module |
 | Audio | Intel HDA, AC97, VirtIO sound |
 | Filesystems | FAT32 (read/write), ext2/3/4 (under `/mnt`), ISO9660 and UDF (read-only) |

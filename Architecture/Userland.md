@@ -184,6 +184,13 @@ functions in `Window.h`. **loginui compiles several of the window manager's
 source files**, so check both after changing the renderer, fonts, icons or
 theme.
 
+A program that maps the screen with `sys_get_display_framebuffer()` must step
+from line to line with `get_display_stride()`, not with the width. On real
+machines, and often with a legacy BIOS, a line in memory is longer than the
+picture (for example 1408 pixels for a width of 1366); using the width slants the
+whole picture. QEMU has lines of the exact width, so the fault does not show
+there. In the kernel the same value is `display_stride()`.
+
 When the scale or the resolution changes, the window manager moves and shrinks
 windows that no longer fit, and corrects the next size an application asks for.
 
